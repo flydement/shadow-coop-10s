@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>10秒残影合作 · Time Echo Co-op</title>
   <link rel="stylesheet" href="styles/style.css" />
 </head>
@@ -11,23 +11,35 @@
     <header class="topbar">
       <div class="brand">
         <span class="dot"></span>
-        <h1>10秒残影合作</h1>
-        <span class="sub">TIME ECHO CO-OP</span>
+        <div>
+          <h1>10秒残影合作</h1>
+          <span class="sub">TIME ECHO CO-OP</span>
+        </div>
       </div>
       <div class="controls">
-        <select id="levelSelect" aria-label="选择关卡"></select>
+        <div class="level-nav">
+          <button id="btnPrevLevel" class="btn icon-btn" title="上一关" aria-label="上一关">◀</button>
+          <button id="btnLevels" class="btn" title="打开全部 10 关选关面板">关卡列表</button>
+          <button id="btnNextLevel" class="btn icon-btn" title="下一关" aria-label="下一关">▶</button>
+        </div>
         <button id="btnNextLoop" class="btn primary" title="提前结束本轮并生成残影 (Space)">生成残影 (Space)</button>
-        <button id="btnClearGhosts" class="btn" title="清除本关所有残影 (C)">清除残影 (C)</button>
-        <button id="btnReset" class="btn" title="重置本关 (R)">重置 (R)</button>
-        <button id="btnMute" class="btn icon-btn" title="音效开关">🔊</button>
+        <button id="btnUndoGhost" class="btn" title="撤销上一个残影 (Z)">撤销残影 (Z)</button>
+        <button id="btnClearGhosts" class="btn" title="清空本关全部残影 (C)">清空 (C)</button>
+        <button id="btnReset" class="btn" title="重置当前轮次 (R)">重置 (R)</button>
+        <button id="btnPause" class="btn icon-btn" title="暂停 / 继续 (P)" aria-label="暂停">⏸</button>
+        <button id="btnMute" class="btn icon-btn" title="音效开关" aria-label="音效开关">🔊</button>
       </div>
     </header>
 
     <main class="stage-wrap">
       <div class="hud">
-        <div class="hud-card">
-          <span class="label">当前关卡</span>
-          <strong id="hudLevel">1 / 5</strong>
+        <div class="hud-card level-card">
+          <div class="hud-row">
+            <span class="label">当前关卡</span>
+            <span id="hudStars" class="hud-stars">☆☆☆</span>
+          </div>
+          <strong id="hudLevel">1 / 10</strong>
+          <span id="hudLevelName" class="level-subname">第 1 关 · 初遇残影</span>
         </div>
         <div class="hud-card timer-card">
           <span class="label">时间倒计时</span>
@@ -36,37 +48,75 @@
         </div>
         <div class="hud-card">
           <span class="label">残影数量</span>
-          <strong id="hudGhosts">0 / 3</strong>
+          <strong id="hudGhosts">0 / 2</strong>
         </div>
         <div class="hud-card hint-card">
           <span class="label">本关提示</span>
-          <span id="hudHint">移动踩住压力板，按 Space 留下残影后再穿过开启的大门</span>
+          <span id="hudHint">站到金色压力板 A 上，按 Space 结束本轮留下残影；下一轮残影会自动帮你踩板，你直接穿过右门！</span>
         </div>
       </div>
 
       <div class="canvas-shell">
         <canvas id="gameCanvas" width="840" height="520"></canvas>
         <div id="overlay" class="overlay hidden">
-          <div class="modal">
+          <div class="modal win-modal">
+            <div id="modalStars" class="modal-stars">★★★</div>
             <h2 id="modalTitle">关卡通过</h2>
             <p id="modalDesc">你与过去的自己配合无间！</p>
+            <div id="modalStats" class="modal-stats"></div>
             <div class="modal-actions">
-              <button id="btnModalNext" class="btn primary">下一关</button>
+              <button id="btnModalNext" class="btn primary">下一关 (Enter)</button>
               <button id="btnModalReplay" class="btn">重玩本关</button>
             </div>
           </div>
         </div>
       </div>
 
+      <section class="timeline-panel" aria-label="10秒时间轴与残影轨道">
+        <div class="timeline-header">
+          <span class="timeline-title">10秒时间轴</span>
+          <div class="timeline-ruler">
+            <span>0s</span><span>2.5s</span><span>5.0s</span><span>7.5s</span><span>10.0s</span>
+          </div>
+          <span id="timelineMeta" class="timeline-meta">残影 0/2 · 三星目标 ≤ 1 影</span>
+        </div>
+        <div class="timeline-body">
+          <div class="timeline-playhead-wrap">
+            <div id="timelinePlayhead" class="timeline-playhead"></div>
+          </div>
+          <div id="timelineTracks" class="timeline-tracks"></div>
+        </div>
+      </section>
+
       <footer class="legend">
-        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / 方向键移动</span>
-        <span><kbd>Space</kbd> 结束本轮并留下残影</span>
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / 方向键 / 触屏拖拽摇杆移动</span>
+        <span><kbd>Space</kbd> 生成残影</span>
+        <span><kbd>Z</kbd> 撤销残影</span>
         <span><kbd>C</kbd> 清空残影</span>
-        <span><kbd>R</kbd> 重置当前轮</span>
-        <span class="tip">青色圆环为时间残影，可踩压力板、挡激光</span>
+        <span><kbd>R</kbd> 重置本轮</span>
+        <span><kbd>P</kbd> 暂停</span>
+        <span class="tip">青色残影可踩板、拾取能量核心、并以护盾挡激光</span>
       </footer>
     </main>
   </div>
+
+  <!-- 10-Level Selector Modal -->
+  <div id="levelModal" class="overlay global-overlay hidden" role="dialog" aria-modal="true" aria-label="选择关卡">
+    <div class="modal level-modal">
+      <div class="level-modal-head">
+        <div>
+          <h2>选择关卡</h2>
+          <p id="progressSummary" class="progress-summary">已通关 0 / 10</p>
+        </div>
+        <button id="btnCloseLevels" class="btn icon-btn" title="关闭 (Esc)" aria-label="关闭">✕</button>
+      </div>
+      <div id="levelGrid" class="level-grid"></div>
+    </div>
+  </div>
+
+  <script src="js/audio.js"></script>
+  <script src="js/levels.js"></script>
+  <script src="js/renderer.js"></script>
   <script src="js/game.js"></script>
 </body>
 </html>

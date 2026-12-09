@@ -1,13 +1,14 @@
-(function () {
+(function (global) {
   "use strict";
+
+  const NS = (global.ShadowCoop = global.ShadowCoop || {});
+  const { W, H, LOOP_DURATION, PLAYER_R, PLAYER_SPEED, GHOST_SHIELD_R } = NS.WORLD;
+  const LEVELS = NS.LEVELS;
+  const Audio = NS.Audio;
+  const Renderer = NS.Renderer;
 
   const canvas = document.getElementById("gameCanvas");
   const ctx = canvas.getContext("2d");
-  const W = 840;
-  const H = 520;
-  const LOOP_DURATION = 10.0;
-  const PLAYER_R = 14;
-  const PLAYER_SPEED = 230;
 
   function setupDPR() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -18,246 +19,373 @@
   setupDPR();
   window.addEventListener("resize", setupDPR);
 
-  const levelSelect = document.getElementById("levelSelect");
+  // DOM Elements
   const hudLevel = document.getElementById("hudLevel");
+  const hudLevelName = document.getElementById("hudLevelName");
   const hudTimer = document.getElementById("hudTimer");
   const timerFill = document.getElementById("timerFill");
   const hudGhosts = document.getElementById("hudGhosts");
+  const hudStars = document.getElementById("hudStars");
   const hudHint = document.getElementById("hudHint");
+  const timelinePlayhead = document.getElementById("timelinePlayhead");
+  const timelineTracks = document.getElementById("timelineTracks");
+  const timelineMeta = document.getElementById("timelineMeta");
+
   const overlay = document.getElementById("overlay");
   const modalTitle = document.getElementById("modalTitle");
+  const modalStars = document.getElementById("modalStars");
   const modalDesc = document.getElementById("modalDesc");
-  const btnNextLoop = document.getElementById("btnNextLoop");
-  const btnClearGhosts = document.getElementById("btnClearGhosts");
-  const btnReset = document.getElementById("btnReset");
-  const btnMute = document.getElementById("btnMute");
+  const modalStats = document.getElementById("modalStats");
   const btnModalNext = document.getElementById("btnModalNext");
   const btnModalReplay = document.getElementById("btnModalReplay");
 
-  const STORE_KEY = "shadow_coop_10s_save_v1";
-  let save = { cleared: {}, minGhosts: {}, muted: false };
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        save = {
-          cleared: parsed.cleared || {},
-          minGhosts: parsed.minGhosts || {},
-          muted: !!parsed.muted
-        };
-      }
-    }
-  } catch (e) {}
+  const levelModal = document.getElementById("levelModal");
+  const levelGrid = document.getElementById("levelGrid");
+  const progressSummary = document.getElementById("progressSummary");
+  const btnCloseLevels = document.getElementById("btnCloseLevels");
 
-  function persistSave() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(save)); } catch (e) {}
-  }
+  const btnLevels = document.getElementById("btnLevels");
+  const btnPrevLevel = document.getElementById("btnPrevLevel");
+  const btnNextLevel = document.getElementById("btnNextLevel");
+  const btnNextLoop = document.getElementById("btnNextLoop");
+  const btnUndoGhost = document.getElementById("btnUndoGhost");
+  const btnClearGhosts = document.getElementById("btnClearGhosts");
+  const btnReset = document.getElementById("btnReset");
+  const btnPause = document.getElementById("btnPause");
+  const btnMute = document.getElementById("btnMute");
 
-  let audioCtx = null;
-  let muted = save.muted;
-  btnMute.textContent = muted ? "🔇" : "🔊";
+  // Save System (v2 with v1 migration)
+  const STORE_KEY_V2 = "shadow_coop_10s_save_v2";
+  const STORE_KEY_V1 = "shadow_coop_10s_save_v1";
+  let save = { cleared: {}, minGhosts: {}, bestTime: {}, stars: {}, muted: false };
 
-  function playTone(freq, duration, type, gainVal) {
-    if (muted) return;
+  function loadSave() {
     try {
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === "suspended") audioCtx.resume();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = type || "sine";
-      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-      gain.gain.setValueAtTime(gainVal || 0.08, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + duration);
+      const rawV2 = localStorage.getItem(STORE_KEY_V2);
+      if (rawV2) {
+        const parsed = JSON.parse(rawV2);
+        if (parsed && typeof parsed === "object") {
+          save = {
+            cleared: parsed.cleared || {},
+            minGhosts: parsed.minGhosts || {},
+            bestTime: parsed.bestTime || {},
+            stars: parsed.stars || {},
+            muted: !!parsed.muted
+          };
+          return;
+        }
+      }
+      const rawV1 = localStorage.getItem(STORE_KEY_V1);
+      if (rawV1) {
+        const old = JSON.parse(rawV1);
+        if (old && typeof old === "object") {
+          save.muted = !!old.muted;
+          // Migrate levels 0..3 -> lv1..lv4, old level 4 -> lv9
+          const mapIdx = { 0: "lv1", 1: "lv2", 2: "lv3", 3: "lv4", 4: "lv9" };
+          Object.keys(mapIdx).forEach((k) => {
+            const id = mapIdx[k];
+            if (old.cleared && old.cleared[k]) {
+              save.cleared[id] = true;
+              save.stars[id] = 2;
+            }
+            if (old.minGhosts && typeof old.minGhosts[k] === "number") {
+              save.minGhosts[id] = old.minGhosts[k];
+            }
+          });
+          persistSave();
+        }
+      }
     } catch (e) {}
   }
 
-  const LEVELS = [
-    {
-      name: "第 1 关 · 初遇残影",
-      maxGhosts: 2,
-      hint: "先站到金色压力板上保持几秒，按 Space 结束本轮生成残影；下一轮残影会自动帮你踩板，你直接穿过右门！",
-      spawn: { x: 90, y: 260 },
-      goal: { x: 750, y: 260, r: 22 },
-      walls: [
-        { x: 0, y: 0, w: W, h: 24 },
-        { x: 0, y: H - 24, w: W, h: 24 },
-        { x: 0, y: 0, w: 24, h: H },
-        { x: W - 24, y: 0, w: 24, h: H },
-        { x: 520, y: 24, w: 26, h: 175 },
-        { x: 520, y: 320, w: 26, h: 176 }
-      ],
-      plates: [{ id: "A", x: 260, y: 120, r: 24, color: "#ffbe4f" }],
-      doors: [{ id: "d1", need: ["A"], x: 520, y: 199, w: 26, h: 121, color: "#ffbe4f" }],
-      lasers: []
-    },
-    {
-      name: "第 2 关 · 以身挡光",
-      maxGhosts: 2,
-      hint: "红色激光会瞬间重置本体，但时间残影可以挡住激光！让残影站到激光发射器前当盾牌，再绕去终点。",
-      spawn: { x: 90, y: 420 },
-      goal: { x: 750, y: 100, r: 22 },
-      walls: [
-        { x: 0, y: 0, w: W, h: 24 },
-        { x: 0, y: H - 24, w: W, h: 24 },
-        { x: 0, y: 0, w: 24, h: H },
-        { x: W - 24, y: 0, w: 24, h: H },
-        { x: 260, y: 180, w: 26, h: 316 },
-        { x: 540, y: 24, w: 26, h: 310 }
-      ],
-      plates: [],
-      doors: [],
-      lasers: [{ x1: 286, y1: 260, x2: 540, y2: 260 }]
-    },
-    {
-      name: "第 3 关 · 双门接力",
-      maxGhosts: 3,
-      hint: "两扇门分别由两个压力板控制：第 1 个残影踩左下板开第一扇门，第 2 个残影穿过第一扇门去踩中上板，本体一口气冲过双门！",
-      spawn: { x: 80, y: 260 },
-      goal: { x: 760, y: 260, r: 22 },
-      walls: [
-        { x: 0, y: 0, w: W, h: 24 },
-        { x: 0, y: H - 24, w: W, h: 24 },
-        { x: 0, y: 0, w: 24, h: H },
-        { x: W - 24, y: 0, w: 24, h: H },
-        { x: 300, y: 24, w: 24, h: 180 },
-        { x: 300, y: 316, w: 24, h: 180 },
-        { x: 580, y: 24, w: 24, h: 180 },
-        { x: 580, y: 316, w: 24, h: 180 }
-      ],
-      plates: [
-        { id: "A", x: 180, y: 420, r: 24, color: "#ffbe4f" },
-        { id: "B", x: 440, y: 100, r: 24, color: "#38e8ff" }
-      ],
-      doors: [
-        { id: "d1", need: ["A"], x: 300, y: 204, w: 24, h: 112, color: "#ffbe4f" },
-        { id: "d2", need: ["B"], x: 580, y: 204, w: 24, h: 112, color: "#38e8ff" }
-      ],
-      lasers: []
-    },
-    {
-      name: "第 4 关 · 同频共振",
-      maxGhosts: 3,
-      hint: "终点大门需要 A、B 两个压力板同时被踩住才会开启！分别派 2 个残影占住上下两块板，本体从中间直通终点。",
-      spawn: { x: 90, y: 260 },
-      goal: { x: 755, y: 260, r: 22 },
-      walls: [
-        { x: 0, y: 0, w: W, h: 24 },
-        { x: 0, y: H - 24, w: W, h: 24 },
-        { x: 0, y: 0, w: 24, h: H },
-        { x: W - 24, y: 0, w: 24, h: H },
-        { x: 220, y: 170, w: 24, h: 180 },
-        { x: 560, y: 24, w: 26, h: 180 },
-        { x: 560, y: 316, w: 26, h: 180 }
-      ],
-      plates: [
-        { id: "A", x: 390, y: 95, r: 24, color: "#ffbe4f" },
-        { id: "B", x: 390, y: 425, r: 24, color: "#4ade80" }
-      ],
-      doors: [{ id: "d1", need: ["A", "B"], x: 560, y: 204, w: 26, h: 112, color: "#4ade80" }],
-      lasers: []
-    },
-    {
-      name: "第 5 关 · 三重协奏",
-      maxGhosts: 4,
-      hint: "终极挑战：残影 1 挡住下方激光，残影 2 踩左上方金板开第一门，残影 3 踩中下青板开终点门，本体一鼓作气通关！",
-      spawn: { x: 80, y: 420 },
-      goal: { x: 760, y: 100, r: 22 },
-      walls: [
-        { x: 0, y: 0, w: W, h: 24 },
-        { x: 0, y: H - 24, w: W, h: 24 },
-        { x: 0, y: 0, w: 24, h: H },
-        { x: W - 24, y: 0, w: 24, h: H },
-        { x: 260, y: 24, w: 24, h: 280 },
-        { x: 560, y: 200, w: 24, h: 296 }
-      ],
-      plates: [
-        { id: "A", x: 140, y: 100, r: 23, color: "#ffbe4f" },
-        { id: "B", x: 420, y: 420, r: 23, color: "#38e8ff" }
-      ],
-      doors: [
-        { id: "d1", need: ["A"], x: 260, y: 304, w: 24, h: 192, color: "#ffbe4f" },
-        { id: "d2", need: ["B"], x: 560, y: 24, w: 24, h: 176, color: "#38e8ff" }
-      ],
-      lasers: [{ x1: 284, y1: 260, x2: 560, y2: 260 }]
-    }
-  ];
+  function persistSave() {
+    try {
+      localStorage.setItem(STORE_KEY_V2, JSON.stringify(save));
+    } catch (e) {}
+  }
 
+  loadSave();
+  Audio.setMuted(save.muted);
+  btnMute.textContent = save.muted ? "🔇" : "🔊";
+
+  // Game State
   let levelIdx = 0;
   let timeElapsed = 0;
   let player = { x: 0, y: 0 };
+  let facing = { x: 1, y: 0 };
+  let playerTrail = [];
   let currentRecording = [];
   let ghosts = [];
   let keys = {};
   let paused = false;
+  let manualPause = false;
   let particles = [];
   let plateStates = {};
+  let prevPlateStates = {};
   let prevDoorOpen = {};
+  let collectedCores = {};
+  let portalCooldown = 0;
+  let shake = 0;
+  let rewindWave = null;
+  let toast = null;
+  let lastCountdownSec = null;
 
-  function populateSelect() {
-    levelSelect.innerHTML = "";
-    LEVELS.forEach((lv, i) => {
-      const opt = document.createElement("option");
-      opt.value = i;
-      const mark = save.cleared[i] ? "✓ " : "";
-      const best = typeof save.minGhosts[i] === "number" ? ` (最少${save.minGhosts[i]}影)` : "";
-      opt.textContent = mark + lv.name + best;
-      levelSelect.appendChild(opt);
-    });
-    levelSelect.value = levelIdx;
+  // Virtual Analog Joystick state
+  const joystick = {
+    active: false,
+    pointerId: null,
+    originX: 0,
+    originY: 0,
+    knobX: 0,
+    knobY: 0,
+    maxR: 48,
+    dx: 0,
+    dy: 0
+  };
+
+  function showToast(text, color) {
+    toast = { text, color: color || "#38e8ff", alpha: 1.8 };
   }
 
-  function loadLevel(idx, keepGhosts) {
-    levelIdx = idx;
-    levelSelect.value = idx;
+  function triggerRewindWave(x, y, color) {
+    rewindWave = { x, y, r: 10, alpha: 0.9, color: color || "#38e8ff" };
+  }
+
+  function spawnParticles(x, y, color, count, speedScale) {
+    const sc = speedScale || 1;
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (45 + Math.random() * 125) * sc;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: 0.35 + Math.random() * 0.35,
+        size: 2 + Math.random() * 2.5,
+        color
+      });
+    }
+  }
+
+  function calcStars(lv, ghostCount) {
+    if (ghostCount <= lv.parGhosts) return 3;
+    if (ghostCount <= lv.parGhosts + 1) return 2;
+    return 1;
+  }
+
+  function renderStarString(count) {
+    const n = count || 0;
+    return "★".repeat(n) + "☆".repeat(3 - n);
+  }
+
+  function loadLevel(idx, keepGhosts, silent) {
+    levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
     const lv = LEVELS[levelIdx];
     player = { x: lv.spawn.x, y: lv.spawn.y };
+    facing = { x: 1, y: 0 };
+    playerTrail = [];
     timeElapsed = 0;
     currentRecording = [{ t: 0, x: player.x, y: player.y }];
     if (!keepGhosts) ghosts = [];
     paused = false;
+    manualPause = false;
+    btnPause.textContent = "⏸";
     overlay.classList.add("hidden");
+    plateStates = {};
+    prevPlateStates = {};
     prevDoorOpen = {};
+    collectedCores = {};
+    portalCooldown = 0;
+    lastCountdownSec = null;
+    if (!silent) {
+      triggerRewindWave(lv.spawn.x, lv.spawn.y, "#38e8ff");
+    }
+    rebuildTimelineTracks();
     updateHUD();
-  }
-
-  function updateHUD() {
-    const lv = LEVELS[levelIdx];
-    hudLevel.textContent = `${levelIdx + 1} / ${LEVELS.length}`;
-    const remain = Math.max(0, LOOP_DURATION - timeElapsed);
-    hudTimer.textContent = remain.toFixed(1) + "s";
-    timerFill.style.width = ((remain / LOOP_DURATION) * 100).toFixed(1) + "%";
-    hudGhosts.textContent = `${ghosts.length} / ${lv.maxGhosts}`;
-    hudHint.textContent = lv.hint;
   }
 
   function finishLoopAndSpawnGhost() {
     const lv = LEVELS[levelIdx];
     if (currentRecording.length > 2) {
+      let replaced = false;
       ghosts.push(currentRecording);
-      if (ghosts.length > lv.maxGhosts) ghosts.shift();
-      playTone(520, 0.16, "triangle", 0.08);
+      if (ghosts.length > lv.maxGhosts) {
+        ghosts.shift();
+        replaced = true;
+      }
+      Audio.playGhostSpawn();
+      showToast(
+        replaced
+          ? `残影已达上限(${lv.maxGhosts})，已替换最早残影`
+          : `残影 #${ghosts.length} 已同步至时间轴`,
+        "#38e8ff"
+      );
+    } else {
+      showToast("本轮时间过短，未生成残影", "#ffbe4f");
     }
     loadLevel(levelIdx, true);
   }
 
+  function undoLastGhost() {
+    if (paused) return;
+    if (ghosts.length === 0) {
+      showToast("当前没有可撤销的残影", "#8ea4c8");
+      return;
+    }
+    ghosts.pop();
+    Audio.playUndo();
+    showToast(`已撤销上一个残影（剩余 ${ghosts.length} 个）`, "#ffbe4f");
+    loadLevel(levelIdx, true);
+  }
+
+  function clearAllGhosts() {
+    if (ghosts.length > 0) {
+      Audio.playClear();
+      showToast("已清空本关全部残影", "#ffbe4f");
+    }
+    loadLevel(levelIdx, false);
+  }
+
+  function removeGhostAt(index) {
+    if (paused || index < 0 || index >= ghosts.length) return;
+    ghosts.splice(index, 1);
+    Audio.playUndo();
+    showToast(`已移除残影 #${index + 1}`, "#ffbe4f");
+    loadLevel(levelIdx, true);
+  }
+
+  function rebuildTimelineTracks() {
+    const lv = LEVELS[levelIdx];
+    timelineTracks.innerHTML = "";
+    const colors = ["#38e8ff", "#60a5fa", "#2dd4bf", "#a78bfa"];
+    if (ghosts.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "timeline-empty";
+      empty.textContent = "暂无残影 · 移动后按 Space 或等待 10 秒结束本轮，轨迹将在此同步重放";
+      timelineTracks.appendChild(empty);
+    } else {
+      ghosts.forEach((track, idx) => {
+        const dur = Math.min(LOOP_DURATION, track[track.length - 1].t);
+        const pct = Math.max(4, (dur / LOOP_DURATION) * 100);
+        const row = document.createElement("div");
+        row.className = "timeline-row";
+        row.title = `残影 #${idx + 1}：录制 ${dur.toFixed(1)}s（随后原地保持）· 点击右侧 × 可单独删除`;
+
+        const badge = document.createElement("span");
+        badge.className = "timeline-badge";
+        badge.style.color = colors[idx % colors.length];
+        badge.textContent = `影${idx + 1}`;
+
+        const barWrap = document.createElement("div");
+        barWrap.className = "timeline-bar-wrap";
+
+        const seg = document.createElement("div");
+        seg.className = "timeline-seg";
+        seg.style.width = pct.toFixed(1) + "%";
+        seg.style.background = colors[idx % colors.length];
+
+        const hold = document.createElement("div");
+        hold.className = "timeline-hold";
+        hold.style.left = pct.toFixed(1) + "%";
+        hold.style.width = Math.max(0, 100 - pct).toFixed(1) + "%";
+
+        barWrap.appendChild(seg);
+        barWrap.appendChild(hold);
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "timeline-del";
+        delBtn.type = "button";
+        delBtn.textContent = "×";
+        delBtn.title = `删除残影 #${idx + 1}`;
+        delBtn.addEventListener("click", () => removeGhostAt(idx));
+
+        row.appendChild(badge);
+        row.appendChild(barWrap);
+        row.appendChild(delBtn);
+        timelineTracks.appendChild(row);
+      });
+    }
+    timelineMeta.textContent = `残影 ${ghosts.length}/${lv.maxGhosts} · 三星目标 ≤ ${lv.parGhosts} 影`;
+  }
+
+  function updateHUD() {
+    const lv = LEVELS[levelIdx];
+    hudLevel.textContent = `${levelIdx + 1} / ${LEVELS.length}`;
+    hudLevelName.textContent = lv.name;
+    const remain = Math.max(0, LOOP_DURATION - timeElapsed);
+    hudTimer.textContent = remain.toFixed(1) + "s";
+    const pct = (remain / LOOP_DURATION) * 100;
+    timerFill.style.width = pct.toFixed(1) + "%";
+    timerFill.classList.toggle("urgent", remain <= 2.5);
+    hudTimer.classList.toggle("urgent", remain <= 2.5);
+    hudGhosts.textContent = `${ghosts.length} / ${lv.maxGhosts}`;
+    hudStars.textContent = renderStarString(save.stars[lv.id] || 0);
+    hudHint.textContent = lv.hint;
+
+    const playPct = Math.min(100, (timeElapsed / LOOP_DURATION) * 100);
+    timelinePlayhead.style.left = playPct.toFixed(2) + "%";
+
+    btnUndoGhost.disabled = ghosts.length === 0;
+    btnPrevLevel.disabled = levelIdx === 0;
+    btnNextLevel.disabled = levelIdx === LEVELS.length - 1;
+  }
+
+  function openLevelModal() {
+    levelGrid.innerHTML = "";
+    let clearedCount = 0;
+    let totalStars = 0;
+
+    LEVELS.forEach((lv, i) => {
+      const isCleared = !!save.cleared[lv.id];
+      const st = save.stars[lv.id] || 0;
+      if (isCleared) clearedCount++;
+      totalStars += st;
+
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "level-card" + (i === levelIdx ? " active" : "") + (isCleared ? " cleared" : "");
+
+      const bestG = typeof save.minGhosts[lv.id] === "number" ? `最佳 ${save.minGhosts[lv.id]} 影` : `目标 ≤ ${lv.parGhosts} 影`;
+      const bestT = typeof save.bestTime[lv.id] === "number" ? ` · ${save.bestTime[lv.id].toFixed(1)}s` : "";
+
+      card.innerHTML = `
+        <div class="lc-top">
+          <span class="lc-num">LV.${String(i + 1).padStart(2, "0")}</span>
+          <span class="lc-stars">${renderStarString(st)}</span>
+        </div>
+        <div class="lc-title">${lv.name.replace(/^第 \d+ 关 · /, "")}</div>
+        <div class="lc-tags">${lv.tags.map((t) => `<span>${t}</span>`).join("")}</div>
+        <div class="lc-meta">${bestG}${bestT}</div>
+      `;
+      card.addEventListener("click", () => {
+        levelModal.classList.add("hidden");
+        loadLevel(i, false);
+      });
+      levelGrid.appendChild(card);
+    });
+
+    progressSummary.textContent = `已通关 ${clearedCount} / ${LEVELS.length} · 累计星数 ${totalStars} / ${LEVELS.length * 3} ★`;
+    levelModal.classList.remove("hidden");
+  }
+
+  // Physics & Geometry Helpers
   function getGhostPos(track, t) {
     if (!track || track.length === 0) return null;
     if (t >= track[track.length - 1].t) {
       const last = track[track.length - 1];
       return { x: last.x, y: last.y };
     }
-    let lo = 0, hi = track.length - 1;
+    let lo = 0;
+    let hi = track.length - 1;
     while (lo < hi - 1) {
       const mid = (lo + hi) >> 1;
       if (track[mid].t <= t) lo = mid;
       else hi = mid;
     }
-    const a = track[lo], b = track[hi];
+    const a = track[lo];
+    const b = track[hi];
+    if (b.warp) return { x: b.x, y: b.y };
     const span = Math.max(0.0001, b.t - a.t);
     const ratio = Math.min(1, Math.max(0, (t - a.t) / span));
     return { x: a.x + (b.x - a.x) * ratio, y: a.y + (b.y - a.y) * ratio };
@@ -277,29 +405,67 @@
     }
   }
 
-  function computeLaserEnd(laser, ghostPositions) {
+  function evaluateLaser(laser, ghostPositions, t) {
+    const disabled =
+      laser.disableBy &&
+      laser.disableBy.length > 0 &&
+      laser.disableBy.every((id) => plateStates[id]);
+
+    if (disabled) {
+      return { laser, disabled: true, active: false, warning: false, endX: laser.x2, endY: laser.y2, blocked: false, blockerIdx: -1 };
+    }
+
+    let active = true;
+    let warning = false;
+    if (laser.cycle && laser.onDuration) {
+      const phaseTime = (t + (laser.phase || 0)) % laser.cycle;
+      active = phaseTime < laser.onDuration;
+      if (!active) {
+        const untilOn = laser.cycle - phaseTime;
+        warning = untilOn <= 0.55;
+      }
+    }
+
+    if (!active) {
+      return { laser, disabled: false, active: false, warning, endX: laser.x2, endY: laser.y2, blocked: false, blockerIdx: -1 };
+    }
+
     const dx = laser.x2 - laser.x1;
     const dy = laser.y2 - laser.y1;
-    const len = Math.hypot(dx, dy);
+    const len = Math.hypot(dx, dy) || 1;
     const ux = dx / len;
     const uy = dy / len;
     let minT = len;
     let blocked = false;
-    for (const gp of ghostPositions) {
+    let blockerIdx = -1;
+
+    ghostPositions.forEach((gp, idx) => {
+      if (!gp) return;
       const fx = gp.x - laser.x1;
       const fy = gp.y - laser.y1;
       const proj = fx * ux + fy * uy;
-      if (proj < 0 || proj > len) continue;
-      const perp = Math.abs(fx * (-uy) + fy * ux);
-      if (perp <= PLAYER_R + 3) {
-        const hitT = Math.max(0, proj - PLAYER_R);
+      if (proj < -GHOST_SHIELD_R || proj > len + GHOST_SHIELD_R) return;
+      const perp = Math.abs(fx * -uy + fy * ux);
+      if (perp <= GHOST_SHIELD_R) {
+        const hitT = Math.max(0, proj - Math.sqrt(Math.max(0, GHOST_SHIELD_R * GHOST_SHIELD_R - perp * perp)));
         if (hitT < minT) {
           minT = hitT;
           blocked = true;
+          blockerIdx = idx;
         }
       }
-    }
-    return { x: laser.x1 + ux * minT, y: laser.y1 + uy * minT, blocked };
+    });
+
+    return {
+      laser,
+      disabled: false,
+      active: true,
+      warning: false,
+      endX: laser.x1 + ux * minT,
+      endY: laser.y1 + uy * minT,
+      blocked,
+      blockerIdx
+    };
   }
 
   function pointSegDist(px, py, x1, y1, x2, y2) {
@@ -312,103 +478,22 @@
     return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
   }
 
-  function spawnParticles(x, y, color, count) {
-    for (let i = 0; i < count; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 40 + Math.random() * 110;
-      particles.push({ x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 0.4 + Math.random() * 0.35, color });
-    }
-  }
+  let latestRenderState = null;
 
   function update(dt) {
-    if (paused) return;
-    const lv = LEVELS[levelIdx];
-    timeElapsed += dt;
+    Renderer.updateAmbient(dt, W, H);
 
-    let mx = 0, my = 0;
-    if (keys["KeyW"] || keys["ArrowUp"]) my -= 1;
-    if (keys["KeyS"] || keys["ArrowDown"]) my += 1;
-    if (keys["KeyA"] || keys["ArrowLeft"]) mx -= 1;
-    if (keys["KeyD"] || keys["ArrowRight"]) mx += 1;
-    if (mx !== 0 && my !== 0) {
-      const inv = 1 / Math.SQRT2;
-      mx *= inv;
-      my *= inv;
+    // Always animate cosmetic effects
+    if (shake > 0) shake = Math.max(0, shake - dt * 3.2);
+    if (rewindWave) {
+      rewindWave.r += dt * 420;
+      rewindWave.alpha -= dt * 2.1;
+      if (rewindWave.alpha <= 0) rewindWave = null;
     }
-    player.x += mx * PLAYER_SPEED * dt;
-    player.y += my * PLAYER_SPEED * dt;
-
-    const ghostPositions = ghosts.map((g) => getGhostPos(g, timeElapsed)).filter(Boolean);
-
-    plateStates = {};
-    for (const p of lv.plates) {
-      let pressed = Math.hypot(player.x - p.x, player.y - p.y) < p.r + PLAYER_R - 4;
-      if (!pressed) {
-        for (const gp of ghostPositions) {
-          if (Math.hypot(gp.x - p.x, gp.y - p.y) < p.r + PLAYER_R - 4) {
-            pressed = true;
-            break;
-          }
-        }
-      }
-      plateStates[p.id] = pressed;
+    if (toast) {
+      toast.alpha -= dt * 0.85;
+      if (toast.alpha <= 0) toast = null;
     }
-
-    for (const w of lv.walls) resolveRect(player, w);
-    for (const d of lv.doors) {
-      const open = d.need.every((id) => plateStates[id]);
-      if (open && !prevDoorOpen[d.id]) playTone(680, 0.14, "sine", 0.07);
-      prevDoorOpen[d.id] = open;
-      if (!open) resolveRect(player, d);
-    }
-
-    for (const l of lv.lasers) {
-      const end = computeLaserEnd(l, ghostPositions);
-      if (end.blocked && Math.random() < 0.35) spawnParticles(end.x, end.y, "#38e8ff", 1);
-      const dist = pointSegDist(player.x, player.y, l.x1, l.y1, end.x, end.y);
-      if (dist < PLAYER_R - 1) {
-        playTone(170, 0.22, "sawtooth", 0.09);
-        spawnParticles(player.x, player.y, "#ff4d6d", 14);
-        loadLevel(levelIdx, true);
-        return;
-      }
-    }
-
-    const lastRec = currentRecording[currentRecording.length - 1];
-    if (!lastRec || timeElapsed - lastRec.t >= 0.025) {
-      currentRecording.push({ t: timeElapsed, x: player.x, y: player.y });
-    }
-
-    if (Math.hypot(player.x - lv.goal.x, player.y - lv.goal.y) < lv.goal.r + PLAYER_R - 4) {
-      paused = true;
-      save.cleared[levelIdx] = true;
-      if (typeof save.minGhosts[levelIdx] !== "number" || ghosts.length < save.minGhosts[levelIdx]) {
-        save.minGhosts[levelIdx] = ghosts.length;
-      }
-      persistSave();
-      populateSelect();
-
-      playTone(523, 0.12, "triangle", 0.09);
-      setTimeout(() => playTone(659, 0.12, "triangle", 0.09), 110);
-      setTimeout(() => playTone(784, 0.25, "triangle", 0.1), 220);
-      spawnParticles(lv.goal.x, lv.goal.y, "#4ade80", 28);
-      if (levelIdx < LEVELS.length - 1) {
-        modalTitle.textContent = `通过 ${lv.name}！`;
-        modalDesc.textContent = `你仅用了 ${ghosts.length} 个时间残影完成协作（历史最佳 ${save.minGhosts[levelIdx]} 影）。`;
-        btnModalNext.style.display = "inline-block";
-      } else {
-        modalTitle.textContent = "全部 5 关完美通关！";
-        modalDesc.textContent = "你已经彻底掌握了时间残影的协作艺术。可以重玩任意关卡挑战更少残影！";
-        btnModalNext.style.display = "none";
-      }
-      overlay.classList.remove("hidden");
-    }
-
-    if (timeElapsed >= LOOP_DURATION) {
-      finishLoopAndSpawnGhost();
-      return;
-    }
-
     for (let i = particles.length - 1; i >= 0; i--) {
       const pt = particles[i];
       pt.x += pt.vx * dt;
@@ -417,164 +502,255 @@
       if (pt.life <= 0) particles.splice(i, 1);
     }
 
-    updateHUD();
-  }
-
-  function draw() {
     const lv = LEVELS[levelIdx];
-    ctx.clearRect(0, 0, W, H);
+    const ghostPositions = ghosts.map((g) => getGhostPos(g, timeElapsed));
 
-    ctx.strokeStyle = "rgba(56, 232, 255, 0.05)";
-    ctx.lineWidth = 1;
-    for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
-    for (let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    if (paused || manualPause) {
+      const laserStates = lv.lasers.map((l) => evaluateLaser(l, ghostPositions, timeElapsed));
+      const blockingGhosts = new Set(laserStates.filter((s) => s.blockerIdx >= 0).map((s) => s.blockerIdx));
+      latestRenderState = {
+        level: lv,
+        timeElapsed,
+        player,
+        facing,
+        playerTrail,
+        ghosts,
+        ghostPositions,
+        plateStates,
+        collectedCores,
+        laserStates,
+        blockingGhosts,
+        particles,
+        shake,
+        rewindWave,
+        toast,
+        joystick,
+        manualPause
+      };
+      return;
+    }
 
-    for (const d of lv.doors) {
-      const open = d.need.every((id) => plateStates[id]);
-      for (const pid of d.need) {
-        const p = lv.plates.find((pl) => pl.id === pid);
-        if (!p) continue;
-        ctx.save();
-        ctx.strokeStyle = open ? d.color : "rgba(142, 164, 200, 0.25)";
-        ctx.lineWidth = open ? 2.5 : 1.5;
-        ctx.setLineDash([6, 6]);
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(d.x + d.w / 2, d.y + d.h / 2);
-        ctx.stroke();
-        ctx.restore();
+    timeElapsed += dt;
+    if (portalCooldown > 0) portalCooldown = Math.max(0, portalCooldown - dt);
+
+    // Final countdown tick audio
+    const remainSec = Math.ceil(LOOP_DURATION - timeElapsed);
+    if (remainSec <= 2 && remainSec >= 1 && remainSec !== lastCountdownSec) {
+      lastCountdownSec = remainSec;
+      Audio.playTick(remainSec === 1);
+    }
+
+    // Input vector (keyboard + analog joystick)
+    let mx = 0;
+    let my = 0;
+    if (keys["KeyW"] || keys["ArrowUp"]) my -= 1;
+    if (keys["KeyS"] || keys["ArrowDown"]) my += 1;
+    if (keys["KeyA"] || keys["ArrowLeft"]) mx -= 1;
+    if (keys["KeyD"] || keys["ArrowRight"]) mx += 1;
+
+    if (mx !== 0 || my !== 0) {
+      const mag = Math.hypot(mx, my);
+      mx /= mag;
+      my /= mag;
+    } else if (joystick.active) {
+      mx = joystick.dx;
+      my = joystick.dy;
+    }
+
+    if (Math.hypot(mx, my) > 0.08) {
+      const mag = Math.hypot(mx, my);
+      facing = { x: mx / mag, y: my / mag };
+    }
+
+    player.x += mx * PLAYER_SPEED * dt;
+    player.y += my * PLAYER_SPEED * dt;
+
+    // Player trail
+    const lastTr = playerTrail[playerTrail.length - 1];
+    if (!lastTr || Math.hypot(player.x - lastTr.x, player.y - lastTr.y) > 5) {
+      playerTrail.push({ x: player.x, y: player.y });
+      if (playerTrail.length > 10) playerTrail.shift();
+    }
+
+    // Portals (Player warp)
+    let justWarped = false;
+    if (portalCooldown <= 0 && lv.portals && lv.portals.length) {
+      for (const pt of lv.portals) {
+        if (Math.hypot(player.x - pt.a.x, player.y - pt.a.y) < pt.r - 2) {
+          player.x = pt.b.x;
+          player.y = pt.b.y;
+          portalCooldown = 0.65;
+          justWarped = true;
+          playerTrail = [];
+          Audio.playPortal();
+          spawnParticles(pt.a.x, pt.a.y, pt.color || "#c084fc", 12);
+          spawnParticles(pt.b.x, pt.b.y, pt.color || "#c084fc", 14);
+          break;
+        }
+        if (Math.hypot(player.x - pt.b.x, player.y - pt.b.y) < pt.r - 2) {
+          player.x = pt.a.x;
+          player.y = pt.a.y;
+          portalCooldown = 0.65;
+          justWarped = true;
+          playerTrail = [];
+          Audio.playPortal();
+          spawnParticles(pt.b.x, pt.b.y, pt.color || "#c084fc", 12);
+          spawnParticles(pt.a.x, pt.a.y, pt.color || "#c084fc", 14);
+          break;
+        }
       }
     }
 
-    ctx.fillStyle = "#1b2842";
-    ctx.strokeStyle = "#2d436e";
-    ctx.lineWidth = 1.5;
-    for (const w of lv.walls) {
-      ctx.fillRect(w.x, w.y, w.w, w.h);
-      ctx.strokeRect(w.x, w.y, w.w, w.h);
-    }
-
+    // Plates
+    plateStates = {};
     for (const p of lv.plates) {
-      const active = !!plateStates[p.id];
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      ctx.fillStyle = active ? p.color : "rgba(255, 190, 79, 0.14)";
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = p.color;
-      ctx.stroke();
-      ctx.fillStyle = active ? "#08101c" : p.color;
-      ctx.font = "bold 13px sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(p.id, p.x, p.y);
-      ctx.restore();
+      let pressed = Math.hypot(player.x - p.x, player.y - p.y) < p.r + PLAYER_R - 4;
+      if (!pressed) {
+        for (const gp of ghostPositions) {
+          if (gp && Math.hypot(gp.x - p.x, gp.y - p.y) < p.r + PLAYER_R - 4) {
+            pressed = true;
+            break;
+          }
+        }
+      }
+      plateStates[p.id] = pressed;
+      if (pressed && !prevPlateStates[p.id]) Audio.playPlateOn();
+      else if (!pressed && prevPlateStates[p.id]) Audio.playPlateOff();
+    }
+    prevPlateStates = Object.assign({}, plateStates);
+
+    // Energy Cores (Player or any Ghost can collect!)
+    for (const c of lv.cores || []) {
+      if (collectedCores[c.id]) continue;
+      let hit = Math.hypot(player.x - c.x, player.y - c.y) < PLAYER_R + 14;
+      if (!hit) {
+        for (const gp of ghostPositions) {
+          if (gp && Math.hypot(gp.x - c.x, gp.y - c.y) < PLAYER_R + 14) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) {
+        collectedCores[c.id] = true;
+        Audio.playCorePickup();
+        spawnParticles(c.x, c.y, "#38e8ff", 16);
+        const total = lv.cores.length;
+        const got = Object.keys(collectedCores).length;
+        showToast(
+          got === total ? "全部能量核心已集齐 · 终点已解锁！" : `已采集能量核心 (${got}/${total})`,
+          got === total ? "#4ade80" : "#38e8ff"
+        );
+      }
     }
 
+    // Walls & Doors collision
+    for (const w of lv.walls) resolveRect(player, w);
     for (const d of lv.doors) {
       const open = d.need.every((id) => plateStates[id]);
-      ctx.save();
-      if (open) {
-        ctx.strokeStyle = d.color;
-        ctx.globalAlpha = 0.35;
-        ctx.setLineDash([4, 4]);
-        ctx.strokeRect(d.x, d.y, d.w, d.h);
+      if (open && !prevDoorOpen[d.id]) Audio.playDoorOpen();
+      prevDoorOpen[d.id] = open;
+      if (!open) resolveRect(player, d);
+    }
+
+    // Lasers
+    const laserStates = lv.lasers.map((l) => evaluateLaser(l, ghostPositions, timeElapsed));
+    const blockingGhosts = new Set();
+
+    for (const info of laserStates) {
+      if (info.blockerIdx >= 0) blockingGhosts.add(info.blockerIdx);
+      if (!info.active) continue;
+      if (info.blocked && Math.random() < 0.45) {
+        spawnParticles(info.endX, info.endY, "#38e8ff", 1, 0.7);
+      }
+      const dist = pointSegDist(player.x, player.y, info.laser.x1, info.laser.y1, info.endX, info.endY);
+      if (dist < PLAYER_R - 3) {
+        Audio.playLaserHit();
+        shake = 1.0;
+        spawnParticles(player.x, player.y, "#ff4d6d", 18, 1.2);
+        showToast("激光命中 · 本轮重置", "#ff4d6d");
+        loadLevel(levelIdx, true, true);
+        return;
+      }
+    }
+
+    // Record player trajectory
+    const lastRec = currentRecording[currentRecording.length - 1];
+    if (justWarped || !lastRec || timeElapsed - lastRec.t >= 0.024) {
+      currentRecording.push({ t: timeElapsed, x: player.x, y: player.y, warp: justWarped });
+    }
+
+    // Goal check
+    const coresReady = !lv.cores || lv.cores.length === 0 || Object.keys(collectedCores).length === lv.cores.length;
+    if (coresReady && Math.hypot(player.x - lv.goal.x, player.y - lv.goal.y) < lv.goal.r + PLAYER_R - 4) {
+      paused = true;
+      const gUsed = ghosts.length;
+      const tUsed = timeElapsed;
+      const earnedStars = calcStars(lv, gUsed);
+
+      save.cleared[lv.id] = true;
+      if (typeof save.minGhosts[lv.id] !== "number" || gUsed < save.minGhosts[lv.id]) {
+        save.minGhosts[lv.id] = gUsed;
+      }
+      if (typeof save.bestTime[lv.id] !== "number" || tUsed < save.bestTime[lv.id]) {
+        save.bestTime[lv.id] = tUsed;
+      }
+      if (!save.stars[lv.id] || earnedStars > save.stars[lv.id]) {
+        save.stars[lv.id] = earnedStars;
+      }
+      persistSave();
+
+      Audio.playWin();
+      spawnParticles(lv.goal.x, lv.goal.y, "#4ade80", 34, 1.35);
+      spawnParticles(lv.goal.x, lv.goal.y, "#38e8ff", 20, 1.1);
+
+      modalStars.textContent = renderStarString(earnedStars);
+      if (levelIdx < LEVELS.length - 1) {
+        modalTitle.textContent = `通过 ${lv.name}！`;
+        modalDesc.textContent =
+          earnedStars === 3
+            ? "完美达成三星最少残影协作！"
+            : `再少用 ${gUsed - lv.parGhosts} 个残影即可拿到三星（目标 ≤ ${lv.parGhosts} 影）。`;
+        btnModalNext.style.display = "inline-flex";
       } else {
-        ctx.fillStyle = d.color;
-        ctx.globalAlpha = 0.85;
-        ctx.fillRect(d.x, d.y, d.w, d.h);
+        modalTitle.textContent = `全部 ${LEVELS.length} 关完美通关！`;
+        modalDesc.textContent = "你已经彻底驾驭了时间残影、传送门与激光矩阵的终极协作艺术！";
+        btnModalNext.style.display = "none";
       }
-      ctx.restore();
+      modalStats.innerHTML = `
+        <div><span>本轮残影</span><strong>${gUsed} 个</strong></div>
+        <div><span>本轮用时</span><strong>${tUsed.toFixed(2)}s</strong></div>
+        <div><span>历史最佳</span><strong>${save.minGhosts[lv.id]} 影 / ${save.bestTime[lv.id].toFixed(2)}s</strong></div>
+      `;
+      overlay.classList.remove("hidden");
     }
 
-    const pulse = 1 + Math.sin(performance.now() * 0.006) * 0.1;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(lv.goal.x, lv.goal.y, lv.goal.r * pulse, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(74, 222, 128, 0.22)";
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "#4ade80";
-    ctx.stroke();
-    ctx.fillStyle = "#4ade80";
-    ctx.font = "bold 12px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("终点", lv.goal.x, lv.goal.y);
-    ctx.restore();
-
-    const ghostPositions = [];
-    ghosts.forEach((track, idx) => {
-      if (track.length > 1) {
-        ctx.save();
-        ctx.strokeStyle = "rgba(56, 232, 255, 0.16)";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(track[0].x, track[0].y);
-        for (let i = 1; i < track.length; i += 2) ctx.lineTo(track[i].x, track[i].y);
-        ctx.stroke();
-        ctx.restore();
-      }
-      const gp = getGhostPos(track, timeElapsed);
-      if (gp) {
-        ghostPositions.push(gp);
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(gp.x, gp.y, PLAYER_R, 0, Math.PI * 2);
-        ctx.fillStyle = "rgba(56, 232, 255, 0.28)";
-        ctx.fill();
-        ctx.lineWidth = 2.5;
-        ctx.strokeStyle = "#38e8ff";
-        ctx.stroke();
-        ctx.fillStyle = "#d9fbff";
-        ctx.font = "bold 11px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("影" + (idx + 1), gp.x, gp.y);
-        ctx.restore();
-      }
-    });
-
-    for (const l of lv.lasers) {
-      const end = computeLaserEnd(l, ghostPositions);
-      ctx.save();
-      ctx.strokeStyle = "rgba(255, 77, 109, 0.35)";
-      ctx.lineWidth = 10;
-      ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(end.x, end.y); ctx.stroke();
-      ctx.strokeStyle = "#ff4d6d";
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(end.x, end.y); ctx.stroke();
-      ctx.fillStyle = "#ff4d6d";
-      ctx.beginPath(); ctx.arc(l.x1, l.y1, 6, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
+    if (timeElapsed >= LOOP_DURATION && !paused) {
+      finishLoopAndSpawnGhost();
+      return;
     }
 
-    ctx.save();
-    ctx.strokeStyle = "rgba(255, 190, 79, 0.45)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(lv.spawn.x, lv.spawn.y, 18, 0, Math.PI * 2); ctx.stroke();
-    ctx.restore();
+    latestRenderState = {
+      level: lv,
+      timeElapsed,
+      player,
+      facing,
+      playerTrail,
+      ghosts,
+      ghostPositions,
+      plateStates,
+      collectedCores,
+      laserStates,
+      blockingGhosts,
+      particles,
+      shake,
+      rewindWave,
+      toast,
+      joystick,
+      manualPause
+    };
 
-    ctx.save();
-    ctx.shadowColor = "#ffbe4f";
-    ctx.shadowBlur = 14;
-    ctx.beginPath();
-    ctx.arc(player.x, player.y, PLAYER_R, 0, Math.PI * 2);
-    ctx.fillStyle = "#ffbe4f";
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = "#fff5d6";
-    ctx.stroke();
-    ctx.restore();
-
-    for (const pt of particles) {
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, pt.life * 1.6);
-      ctx.fillStyle = pt.color;
-      ctx.beginPath(); ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    }
+    updateHUD();
   }
 
   let lastTs = performance.now();
@@ -582,54 +758,116 @@
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
     update(dt);
-    draw();
+    if (latestRenderState) Renderer.draw(ctx, latestRenderState);
     requestAnimationFrame(loop);
   }
 
-  // Touch drag steering directly on canvas
-  let touchDragging = false;
+  // Smooth Analog Virtual Joystick for Touch
   canvas.style.touchAction = "none";
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "touch" && !paused) touchDragging = true;
-  });
-  canvas.addEventListener("pointermove", (e) => {
-    if (!touchDragging || paused) return;
+  function toCanvasCoords(e) {
     const r = canvas.getBoundingClientRect();
-    const tx = ((e.clientX - r.left) / r.width) * W;
-    const ty = ((e.clientY - r.top) / r.height) * H;
-    keys["ArrowLeft"] = tx < player.x - 14;
-    keys["ArrowRight"] = tx > player.x + 14;
-    keys["ArrowUp"] = ty < player.y - 14;
-    keys["ArrowDown"] = ty > player.y + 14;
-  });
-  function stopTouch() {
-    if (!touchDragging) return;
-    touchDragging = false;
-    keys["ArrowLeft"] = keys["ArrowRight"] = keys["ArrowUp"] = keys["ArrowDown"] = false;
+    return {
+      x: ((e.clientX - r.left) / r.width) * W,
+      y: ((e.clientY - r.top) / r.height) * H
+    };
   }
-  window.addEventListener("pointerup", stopTouch);
-  window.addEventListener("pointercancel", stopTouch);
-  window.addEventListener("blur", () => { keys = {}; touchDragging = false; });
 
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "touch" || paused || manualPause) return;
+    const pt = toCanvasCoords(e);
+    joystick.active = true;
+    joystick.pointerId = e.pointerId;
+    joystick.originX = pt.x;
+    joystick.originY = pt.y;
+    joystick.knobX = pt.x;
+    joystick.knobY = pt.y;
+    joystick.dx = 0;
+    joystick.dy = 0;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (!joystick.active || e.pointerId !== joystick.pointerId) return;
+    const pt = toCanvasCoords(e);
+    const vx = pt.x - joystick.originX;
+    const vy = pt.y - joystick.originY;
+    const dist = Math.hypot(vx, vy);
+    const clamped = Math.min(joystick.maxR, dist);
+    const ang = Math.atan2(vy, vx);
+    joystick.knobX = joystick.originX + Math.cos(ang) * clamped;
+    joystick.knobY = joystick.originY + Math.sin(ang) * clamped;
+    if (dist > 6) {
+      const power = clamped / joystick.maxR;
+      joystick.dx = Math.cos(ang) * power;
+      joystick.dy = Math.sin(ang) * power;
+    } else {
+      joystick.dx = 0;
+      joystick.dy = 0;
+    }
+  });
+
+  function releaseJoystick(e) {
+    if (!joystick.active) return;
+    if (e && e.pointerId != null && e.pointerId !== joystick.pointerId) return;
+    joystick.active = false;
+    joystick.pointerId = null;
+    joystick.dx = 0;
+    joystick.dy = 0;
+  }
+
+  window.addEventListener("pointerup", releaseJoystick);
+  window.addEventListener("pointercancel", releaseJoystick);
+  window.addEventListener("blur", () => {
+    keys = {};
+    releaseJoystick();
+  });
+
+  function togglePause() {
+    if (paused) return;
+    manualPause = !manualPause;
+    btnPause.textContent = manualPause ? "▶" : "⏸";
+  }
+
+  // Keyboard Controls
   window.addEventListener("keydown", (e) => {
-    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
+    if (!levelModal.classList.contains("hidden")) {
+      if (e.code === "Escape") levelModal.classList.add("hidden");
+      return;
+    }
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
+      e.preventDefault();
+    }
     keys[e.code] = true;
-    if (e.code === "Space" && !paused) finishLoopAndSpawnGhost();
+    if (e.code === "Space" && !paused && !manualPause) finishLoopAndSpawnGhost();
+    if (e.code === "KeyZ" && !paused) undoLastGhost();
     if (e.code === "KeyR") loadLevel(levelIdx, true);
-    if (e.code === "KeyC") loadLevel(levelIdx, false);
+    if (e.code === "KeyC") clearAllGhosts();
+    if (e.code === "KeyP" || e.code === "Escape") togglePause();
     if (e.code === "Enter" && paused && levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false);
   });
 
-  window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+  window.addEventListener("keyup", (e) => {
+    keys[e.code] = false;
+  });
 
-  levelSelect.addEventListener("change", () => loadLevel(Number(levelSelect.value), false));
-  btnNextLoop.addEventListener("click", () => { if (!paused) finishLoopAndSpawnGhost(); });
-  btnClearGhosts.addEventListener("click", () => loadLevel(levelIdx, false));
+  // Button Bindings
+  btnLevels.addEventListener("click", openLevelModal);
+  btnCloseLevels.addEventListener("click", () => levelModal.classList.add("hidden"));
+  levelModal.addEventListener("click", (e) => {
+    if (e.target === levelModal) levelModal.classList.add("hidden");
+  });
+  btnPrevLevel.addEventListener("click", () => { if (levelIdx > 0) loadLevel(levelIdx - 1, false); });
+  btnNextLevel.addEventListener("click", () => { if (levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false); });
+  btnNextLoop.addEventListener("click", () => { if (!paused && !manualPause) finishLoopAndSpawnGhost(); });
+  btnUndoGhost.addEventListener("click", undoLastGhost);
+  btnClearGhosts.addEventListener("click", clearAllGhosts);
   btnReset.addEventListener("click", () => loadLevel(levelIdx, true));
+  btnPause.addEventListener("click", togglePause);
   btnMute.addEventListener("click", () => {
-    muted = !muted;
-    save.muted = muted;
-    btnMute.textContent = muted ? "🔇" : "🔊";
+    const next = !Audio.isMuted();
+    Audio.setMuted(next);
+    save.muted = next;
+    btnMute.textContent = next ? "🔇" : "🔊";
     persistSave();
   });
   btnModalNext.addEventListener("click", () => {
@@ -637,7 +875,6 @@
   });
   btnModalReplay.addEventListener("click", () => loadLevel(levelIdx, false));
 
-  populateSelect();
-  loadLevel(0, false);
+  loadLevel(0, false, true);
   requestAnimationFrame(loop);
-})();
+})(window);
