@@ -3,11 +3,20 @@
 
   const canvas = document.getElementById("gameCanvas");
   const ctx = canvas.getContext("2d");
-  const W = canvas.width;
-  const H = canvas.height;
+  const W = 840;
+  const H = 520;
   const LOOP_DURATION = 10.0;
   const PLAYER_R = 14;
   const PLAYER_SPEED = 230;
+
+  function setupDPR() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  setupDPR();
+  window.addEventListener("resize", setupDPR);
 
   const levelSelect = document.getElementById("levelSelect");
   const hudLevel = document.getElementById("hudLevel");
@@ -25,9 +34,30 @@
   const btnModalNext = document.getElementById("btnModalNext");
   const btnModalReplay = document.getElementById("btnModalReplay");
 
-  // Web Audio Synth
+  const STORE_KEY = "shadow_coop_10s_save_v1";
+  let save = { cleared: {}, minGhosts: {}, muted: false };
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        save = {
+          cleared: parsed.cleared || {},
+          minGhosts: parsed.minGhosts || {},
+          muted: !!parsed.muted
+        };
+      }
+    }
+  } catch (e) {}
+
+  function persistSave() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(save)); } catch (e) {}
+  }
+
   let audioCtx = null;
-  let muted = false;
+  let muted = save.muted;
+  btnMute.textContent = muted ? "🔇" : "🔊";
+
   function playTone(freq, duration, type, gainVal) {
     if (muted) return;
     try {
@@ -81,9 +111,7 @@
       ],
       plates: [],
       doors: [],
-      lasers: [
-        { x1: 286, y1: 260, x2: 540, y2: 260 }
-      ]
+      lasers: [{ x1: 286, y1: 260, x2: 540, y2: 260 }]
     },
     {
       name: "第 3 关 · 双门接力",
@@ -130,9 +158,7 @@
         { id: "A", x: 390, y: 95, r: 24, color: "#ffbe4f" },
         { id: "B", x: 390, y: 425, r: 24, color: "#4ade80" }
       ],
-      doors: [
-        { id: "d1", need: ["A", "B"], x: 560, y: 204, w: 26, h: 112, color: "#4ade80" }
-      ],
+      doors: [{ id: "d1", need: ["A", "B"], x: 560, y: 204, w: 26, h: 112, color: "#4ade80" }],
       lasers: []
     },
     {
@@ -157,9 +183,7 @@
         { id: "d1", need: ["A"], x: 260, y: 304, w: 24, h: 192, color: "#ffbe4f" },
         { id: "d2", need: ["B"], x: 560, y: 24, w: 24, h: 176, color: "#38e8ff" }
       ],
-      lasers: [
-        { x1: 284, y1: 260, x2: 560, y2: 260 }
-      ]
+      lasers: [{ x1: 284, y1: 260, x2: 560, y2: 260 }]
     }
   ];
 
@@ -167,7 +191,7 @@
   let timeElapsed = 0;
   let player = { x: 0, y: 0 };
   let currentRecording = [];
-  let ghosts = []; // Array of arrays: [{t, x, y}]
+  let ghosts = [];
   let keys = {};
   let paused = false;
   let particles = [];
@@ -179,9 +203,12 @@
     LEVELS.forEach((lv, i) => {
       const opt = document.createElement("option");
       opt.value = i;
-      opt.textContent = lv.name;
+      const mark = save.cleared[i] ? "✓ " : "";
+      const best = typeof save.minGhosts[i] === "number" ? ` (最少${save.minGhosts[i]}影)` : "";
+      opt.textContent = mark + lv.name + best;
       levelSelect.appendChild(opt);
     });
+    levelSelect.value = levelIdx;
   }
 
   function loadLevel(idx, keepGhosts) {
@@ -236,14 +263,6 @@
     return { x: a.x + (b.x - a.x) * ratio, y: a.y + (b.y - a.y) * ratio };
   }
 
-  function circleRectCollide(cx, cy, cr, rect) {
-    const nx = Math.max(rect.x, Math.min(cx, rect.x + rect.w));
-    const ny = Math.max(rect.y, Math.min(cy, rect.y + rect.h));
-    const dx = cx - nx;
-    const dy = cy - ny;
-    return dx * dx + dy * dy < cr * cr;
-  }
-
   function resolveRect(ent, rect) {
     const nx = Math.max(rect.x, Math.min(ent.x, rect.x + rect.w));
     const ny = Math.max(rect.y, Math.min(ent.y, rect.y + rect.h));
@@ -259,7 +278,6 @@
   }
 
   function computeLaserEnd(laser, ghostPositions) {
-    // Horizontal or vertical ray blocked by ghosts
     const dx = laser.x2 - laser.x1;
     const dy = laser.y2 - laser.y1;
     const len = Math.hypot(dx, dy);
@@ -281,11 +299,7 @@
         }
       }
     }
-    return {
-      x: laser.x1 + ux * minT,
-      y: laser.y1 + uy * minT,
-      blocked
-    };
+    return { x: laser.x1 + ux * minT, y: laser.y1 + uy * minT, blocked };
   }
 
   function pointSegDist(px, py, x1, y1, x2, y2) {
@@ -302,13 +316,7 @@
     for (let i = 0; i < count; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 40 + Math.random() * 110;
-      particles.push({
-        x, y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        life: 0.4 + Math.random() * 0.35,
-        color
-      });
+      particles.push({ x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 0.4 + Math.random() * 0.35, color });
     }
   }
 
@@ -317,7 +325,6 @@
     const lv = LEVELS[levelIdx];
     timeElapsed += dt;
 
-    // Move player
     let mx = 0, my = 0;
     if (keys["KeyW"] || keys["ArrowUp"]) my -= 1;
     if (keys["KeyS"] || keys["ArrowDown"]) my += 1;
@@ -331,10 +338,8 @@
     player.x += mx * PLAYER_SPEED * dt;
     player.y += my * PLAYER_SPEED * dt;
 
-    // Ghost positions at current timestamp
     const ghostPositions = ghosts.map((g) => getGhostPos(g, timeElapsed)).filter(Boolean);
 
-    // Plates check
     plateStates = {};
     for (const p of lv.plates) {
       let pressed = Math.hypot(player.x - p.x, player.y - p.y) < p.r + PLAYER_R - 4;
@@ -349,23 +354,17 @@
       plateStates[p.id] = pressed;
     }
 
-    // Collide with walls and closed doors
     for (const w of lv.walls) resolveRect(player, w);
     for (const d of lv.doors) {
       const open = d.need.every((id) => plateStates[id]);
-      if (open && !prevDoorOpen[d.id]) {
-        playTone(680, 0.14, "sine", 0.07);
-      }
+      if (open && !prevDoorOpen[d.id]) playTone(680, 0.14, "sine", 0.07);
       prevDoorOpen[d.id] = open;
       if (!open) resolveRect(player, d);
     }
 
-    // Lasers check
     for (const l of lv.lasers) {
       const end = computeLaserEnd(l, ghostPositions);
-      if (end.blocked && Math.random() < 0.35) {
-        spawnParticles(end.x, end.y, "#38e8ff", 1);
-      }
+      if (end.blocked && Math.random() < 0.35) spawnParticles(end.x, end.y, "#38e8ff", 1);
       const dist = pointSegDist(player.x, player.y, l.x1, l.y1, end.x, end.y);
       if (dist < PLAYER_R - 1) {
         playTone(170, 0.22, "sawtooth", 0.09);
@@ -375,22 +374,27 @@
       }
     }
 
-    // Record sample
     const lastRec = currentRecording[currentRecording.length - 1];
     if (!lastRec || timeElapsed - lastRec.t >= 0.025) {
       currentRecording.push({ t: timeElapsed, x: player.x, y: player.y });
     }
 
-    // Goal check
     if (Math.hypot(player.x - lv.goal.x, player.y - lv.goal.y) < lv.goal.r + PLAYER_R - 4) {
       paused = true;
+      save.cleared[levelIdx] = true;
+      if (typeof save.minGhosts[levelIdx] !== "number" || ghosts.length < save.minGhosts[levelIdx]) {
+        save.minGhosts[levelIdx] = ghosts.length;
+      }
+      persistSave();
+      populateSelect();
+
       playTone(523, 0.12, "triangle", 0.09);
       setTimeout(() => playTone(659, 0.12, "triangle", 0.09), 110);
       setTimeout(() => playTone(784, 0.25, "triangle", 0.1), 220);
       spawnParticles(lv.goal.x, lv.goal.y, "#4ade80", 28);
       if (levelIdx < LEVELS.length - 1) {
         modalTitle.textContent = `通过 ${lv.name}！`;
-        modalDesc.textContent = `你仅用了 ${ghosts.length} 个时间残影完成协作。准备好迎接下一关了吗？`;
+        modalDesc.textContent = `你仅用了 ${ghosts.length} 个时间残影完成协作（历史最佳 ${save.minGhosts[levelIdx]} 影）。`;
         btnModalNext.style.display = "inline-block";
       } else {
         modalTitle.textContent = "全部 5 关完美通关！";
@@ -400,13 +404,11 @@
       overlay.classList.remove("hidden");
     }
 
-    // Loop timeout
     if (timeElapsed >= LOOP_DURATION) {
       finishLoopAndSpawnGhost();
       return;
     }
 
-    // Particles
     for (let i = particles.length - 1; i >= 0; i--) {
       const pt = particles[i];
       pt.x += pt.vx * dt;
@@ -422,17 +424,11 @@
     const lv = LEVELS[levelIdx];
     ctx.clearRect(0, 0, W, H);
 
-    // Subtle grid
     ctx.strokeStyle = "rgba(56, 232, 255, 0.05)";
     ctx.lineWidth = 1;
-    for (let x = 0; x < W; x += 40) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
-    }
-    for (let y = 0; y < H; y += 40) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-    }
+    for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
 
-    // Plate to door wires
     for (const d of lv.doors) {
       const open = d.need.every((id) => plateStates[id]);
       for (const pid of d.need) {
@@ -450,7 +446,6 @@
       }
     }
 
-    // Walls
     ctx.fillStyle = "#1b2842";
     ctx.strokeStyle = "#2d436e";
     ctx.lineWidth = 1.5;
@@ -459,7 +454,6 @@
       ctx.strokeRect(w.x, w.y, w.w, w.h);
     }
 
-    // Plates
     for (const p of lv.plates) {
       const active = !!plateStates[p.id];
       ctx.save();
@@ -478,7 +472,6 @@
       ctx.restore();
     }
 
-    // Doors
     for (const d of lv.doors) {
       const open = d.need.every((id) => plateStates[id]);
       ctx.save();
@@ -495,7 +488,6 @@
       ctx.restore();
     }
 
-    // Goal portal
     const pulse = 1 + Math.sin(performance.now() * 0.006) * 0.1;
     ctx.save();
     ctx.beginPath();
@@ -512,7 +504,6 @@
     ctx.fillText("终点", lv.goal.x, lv.goal.y);
     ctx.restore();
 
-    // Ghost trails and bodies
     const ghostPositions = [];
     ghosts.forEach((track, idx) => {
       if (track.length > 1) {
@@ -521,9 +512,7 @@
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(track[0].x, track[0].y);
-        for (let i = 1; i < track.length; i += 2) {
-          ctx.lineTo(track[i].x, track[i].y);
-        }
+        for (let i = 1; i < track.length; i += 2) ctx.lineTo(track[i].x, track[i].y);
         ctx.stroke();
         ctx.restore();
       }
@@ -547,41 +536,26 @@
       }
     });
 
-    // Lasers
     for (const l of lv.lasers) {
       const end = computeLaserEnd(l, ghostPositions);
       ctx.save();
       ctx.strokeStyle = "rgba(255, 77, 109, 0.35)";
       ctx.lineWidth = 10;
-      ctx.beginPath();
-      ctx.moveTo(l.x1, l.y1);
-      ctx.lineTo(end.x, end.y);
-      ctx.stroke();
-
+      ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(end.x, end.y); ctx.stroke();
       ctx.strokeStyle = "#ff4d6d";
       ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(l.x1, l.y1);
-      ctx.lineTo(end.x, end.y);
-      ctx.stroke();
-
+      ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(end.x, end.y); ctx.stroke();
       ctx.fillStyle = "#ff4d6d";
-      ctx.beginPath();
-      ctx.arc(l.x1, l.y1, 6, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(l.x1, l.y1, 6, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
 
-    // Spawn marker
     ctx.save();
     ctx.strokeStyle = "rgba(255, 190, 79, 0.45)";
     ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(lv.spawn.x, lv.spawn.y, 18, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.beginPath(); ctx.arc(lv.spawn.x, lv.spawn.y, 18, 0, Math.PI * 2); ctx.stroke();
     ctx.restore();
 
-    // Player
     ctx.save();
     ctx.shadowColor = "#ffbe4f";
     ctx.shadowBlur = 14;
@@ -594,14 +568,11 @@
     ctx.stroke();
     ctx.restore();
 
-    // Particles
     for (const pt of particles) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, pt.life * 1.6);
       ctx.fillStyle = pt.color;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
   }
@@ -615,14 +586,38 @@
     requestAnimationFrame(loop);
   }
 
+  // Touch drag steering directly on canvas
+  let touchDragging = false;
+  canvas.style.touchAction = "none";
+  canvas.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch" && !paused) touchDragging = true;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!touchDragging || paused) return;
+    const r = canvas.getBoundingClientRect();
+    const tx = ((e.clientX - r.left) / r.width) * W;
+    const ty = ((e.clientY - r.top) / r.height) * H;
+    keys["ArrowLeft"] = tx < player.x - 14;
+    keys["ArrowRight"] = tx > player.x + 14;
+    keys["ArrowUp"] = ty < player.y - 14;
+    keys["ArrowDown"] = ty > player.y + 14;
+  });
+  function stopTouch() {
+    if (!touchDragging) return;
+    touchDragging = false;
+    keys["ArrowLeft"] = keys["ArrowRight"] = keys["ArrowUp"] = keys["ArrowDown"] = false;
+  }
+  window.addEventListener("pointerup", stopTouch);
+  window.addEventListener("pointercancel", stopTouch);
+  window.addEventListener("blur", () => { keys = {}; touchDragging = false; });
+
   window.addEventListener("keydown", (e) => {
-    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
-      e.preventDefault();
-    }
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
     keys[e.code] = true;
     if (e.code === "Space" && !paused) finishLoopAndSpawnGhost();
     if (e.code === "KeyR") loadLevel(levelIdx, true);
     if (e.code === "KeyC") loadLevel(levelIdx, false);
+    if (e.code === "Enter" && paused && levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false);
   });
 
   window.addEventListener("keyup", (e) => { keys[e.code] = false; });
@@ -633,7 +628,9 @@
   btnReset.addEventListener("click", () => loadLevel(levelIdx, true));
   btnMute.addEventListener("click", () => {
     muted = !muted;
+    save.muted = muted;
     btnMute.textContent = muted ? "🔇" : "🔊";
+    persistSave();
   });
   btnModalNext.addEventListener("click", () => {
     if (levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false);
