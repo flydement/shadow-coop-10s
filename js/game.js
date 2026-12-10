@@ -3,9 +3,10 @@
 
   const NS = (global.ShadowCoop = global.ShadowCoop || {});
   const { W, H, LOOP_DURATION, PLAYER_R, PLAYER_SPEED, GHOST_SHIELD_R } = NS.WORLD;
-  const LEVELS = NS.LEVELS;
+  const OFFICIAL_LEVELS = NS.LEVELS;
   const Audio = NS.Audio;
   const Renderer = NS.Renderer;
+  const EditorNS = NS.Editor;
 
   const canvas = document.getElementById("gameCanvas");
   const ctx = canvas.getContext("2d");
@@ -27,9 +28,17 @@
   const hudGhosts = document.getElementById("hudGhosts");
   const hudStars = document.getElementById("hudStars");
   const hudHint = document.getElementById("hudHint");
+  const btnToggleHint = document.getElementById("btnToggleHint");
+
+  const timelinePanel = document.getElementById("timelinePanel");
   const timelinePlayhead = document.getElementById("timelinePlayhead");
   const timelineTracks = document.getElementById("timelineTracks");
   const timelineMeta = document.getElementById("timelineMeta");
+
+  const hudWrap = document.getElementById("hudWrap");
+  const editorPanel = document.getElementById("editorPanel");
+  const testBanner = document.getElementById("testBanner");
+  const btnReturnEditor = document.getElementById("btnReturnEditor");
 
   const overlay = document.getElementById("overlay");
   const modalTitle = document.getElementById("modalTitle");
@@ -43,16 +52,34 @@
   const levelGrid = document.getElementById("levelGrid");
   const progressSummary = document.getElementById("progressSummary");
   const btnCloseLevels = document.getElementById("btnCloseLevels");
+  const tabOfficial = document.getElementById("tabOfficial");
+  const tabCustom = document.getElementById("tabCustom");
 
   const btnLevels = document.getElementById("btnLevels");
   const btnPrevLevel = document.getElementById("btnPrevLevel");
   const btnNextLevel = document.getElementById("btnNextLevel");
+  const btnEditor = document.getElementById("btnEditor");
   const btnNextLoop = document.getElementById("btnNextLoop");
   const btnUndoGhost = document.getElementById("btnUndoGhost");
   const btnClearGhosts = document.getElementById("btnClearGhosts");
   const btnReset = document.getElementById("btnReset");
   const btnPause = document.getElementById("btnPause");
   const btnMute = document.getElementById("btnMute");
+
+  // Editor toolbar elements
+  const edNameInput = document.getElementById("edName");
+  const edMaxGhosts = document.getElementById("edMaxGhosts");
+  const edPlateId = document.getElementById("edPlateId");
+  const edPlateHold = document.getElementById("edPlateHold");
+  const edLaserMode = document.getElementById("edLaserMode");
+  const btnEdTest = document.getElementById("btnEdTest");
+  const btnEdSave = document.getElementById("btnEdSave");
+  const btnEdExport = document.getElementById("btnEdExport");
+  const btnEdImport = document.getElementById("btnEdImport");
+  const btnEdUndo = document.getElementById("btnEdUndo");
+  const btnEdClear = document.getElementById("btnEdClear");
+  const btnEdClose = document.getElementById("btnEdClose");
+  const edToolBtns = Array.from(document.querySelectorAll("[data-ed-tool]"));
 
   // Save System (v2 with v1 migration)
   const STORE_KEY_V2 = "shadow_coop_10s_save_v2";
@@ -80,7 +107,6 @@
         const old = JSON.parse(rawV1);
         if (old && typeof old === "object") {
           save.muted = !!old.muted;
-          // Migrate levels 0..3 -> lv1..lv4, old level 4 -> lv9
           const mapIdx = { 0: "lv1", 1: "lv2", 2: "lv3", 3: "lv4", 4: "lv9" };
           Object.keys(mapIdx).forEach((k) => {
             const id = mapIdx[k];
@@ -99,17 +125,21 @@
   }
 
   function persistSave() {
-    try {
-      localStorage.setItem(STORE_KEY_V2, JSON.stringify(save));
-    } catch (e) {}
+    try { localStorage.setItem(STORE_KEY_V2, JSON.stringify(save)); } catch (e) {}
   }
 
   loadSave();
   Audio.setMuted(save.muted);
   btnMute.textContent = save.muted ? "🔇" : "🔊";
 
-  // Game State
+  // Custom levels & active level state
+  let customLevels = EditorNS.loadCustomLevels();
   let levelIdx = 0;
+  let activeLevel = OFFICIAL_LEVELS[0];
+  let isCustomPlaying = false;
+  let isTestingEditor = false;
+  let modalTab = "official";
+
   let timeElapsed = 0;
   let player = { x: 0, y: 0 };
   let facing = { x: 1, y: 0 };
@@ -119,18 +149,21 @@
   let keys = {};
   let paused = false;
   let manualPause = false;
+  let hintRevealed = false;
+  let hoveredGhostIdx = -1;
   let particles = [];
   let plateStates = {};
   let prevPlateStates = {};
+  let plateHoldTimers = {};
   let prevDoorOpen = {};
   let collectedCores = {};
   let portalCooldown = 0;
+  let inBoostPrev = false;
   let shake = 0;
   let rewindWave = null;
   let toast = null;
   let lastCountdownSec = null;
 
-  // Virtual Analog Joystick state
   const joystick = {
     active: false,
     pointerId: null,
@@ -144,7 +177,7 @@
   };
 
   function showToast(text, color) {
-    toast = { text, color: color || "#38e8ff", alpha: 1.8 };
+    toast = { text, color: color || "#38e8ff", alpha: 1.9 };
   }
 
   function triggerRewindWave(x, y, color) {
@@ -168,6 +201,68 @@
     }
   }
 
+  // Editor Controller
+  const editor = EditorNS.createController({
+    canvas,
+    onUpdate() {
+      syncEditorInputs();
+    },
+    onToast(msg, col) {
+      showToast(msg, col);
+    }
+  });
+
+  function syncEditorInputs() {
+    const d = editor.getDraft();
+    if (document.activeElement !== edNameInput) edNameInput.value = d.name || "";
+    edMaxGhosts.value = String(d.maxGhosts || 3);
+  }
+
+  function openEditor(baseLevel) {
+    paused = false;
+    manualPause = false;
+    isTestingEditor = false;
+    testBanner.classList.add("hidden");
+    overlay.classList.add("hidden");
+    editor.open(baseLevel);
+    editorPanel.classList.remove("hidden");
+    hudWrap.classList.add("hidden");
+    timelinePanel.classList.add("hidden");
+    btnEditor.classList.add("active-toggle");
+    syncEditorInputs();
+    showToast("关卡工坊已开启 · 拖拽绘制墙体/门/激光/加速带", "#38e8ff");
+  }
+
+  function closeEditor() {
+    editor.close();
+    editorPanel.classList.add("hidden");
+    hudWrap.classList.remove("hidden");
+    timelinePanel.classList.remove("hidden");
+    testBanner.classList.add("hidden");
+    btnEditor.classList.remove("active-toggle");
+    isTestingEditor = false;
+    if (isCustomPlaying) {
+      loadCustomLevel(activeLevel, false);
+    } else {
+      loadOfficialLevel(levelIdx, false);
+    }
+  }
+
+  function startTestFromEditor() {
+    const draftCopy = EditorNS.cloneLevel(editor.getDraft());
+    editor.close();
+    editorPanel.classList.add("hidden");
+    hudWrap.classList.remove("hidden");
+    timelinePanel.classList.remove("hidden");
+    testBanner.classList.remove("hidden");
+    btnEditor.classList.remove("active-toggle");
+    isTestingEditor = true;
+    isCustomPlaying = true;
+    activeLevel = draftCopy;
+    resetLevelRun(false, false);
+    showToast("试玩模式 · 点击上方按钮可随时返回编辑", "#4ade80");
+  }
+
   function calcStars(lv, ghostCount) {
     if (ghostCount <= lv.parGhosts) return 3;
     if (ghostCount <= lv.parGhosts + 1) return 2;
@@ -179,24 +274,29 @@
     return "★".repeat(n) + "☆".repeat(3 - n);
   }
 
-  function loadLevel(idx, keepGhosts, silent) {
-    levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
-    const lv = LEVELS[levelIdx];
+  function resetLevelRun(keepGhosts, silent) {
+    const lv = activeLevel;
     player = { x: lv.spawn.x, y: lv.spawn.y };
     facing = { x: 1, y: 0 };
     playerTrail = [];
     timeElapsed = 0;
     currentRecording = [{ t: 0, x: player.x, y: player.y }];
-    if (!keepGhosts) ghosts = [];
+    if (!keepGhosts) {
+      ghosts = [];
+      hintRevealed = false;
+    }
+    hoveredGhostIdx = -1;
     paused = false;
     manualPause = false;
     btnPause.textContent = "⏸";
     overlay.classList.add("hidden");
     plateStates = {};
     prevPlateStates = {};
+    plateHoldTimers = {};
     prevDoorOpen = {};
     collectedCores = {};
     portalCooldown = 0;
+    inBoostPrev = false;
     lastCountdownSec = null;
     if (!silent) {
       triggerRewindWave(lv.spawn.x, lv.spawn.y, "#38e8ff");
@@ -205,8 +305,25 @@
     updateHUD();
   }
 
+  function loadOfficialLevel(idx, keepGhosts, silent) {
+    levelIdx = Math.max(0, Math.min(OFFICIAL_LEVELS.length - 1, idx));
+    isCustomPlaying = false;
+    isTestingEditor = false;
+    testBanner.classList.add("hidden");
+    activeLevel = OFFICIAL_LEVELS[levelIdx];
+    resetLevelRun(keepGhosts, silent);
+  }
+
+  function loadCustomLevel(lv, keepGhosts, silent) {
+    isCustomPlaying = true;
+    isTestingEditor = false;
+    testBanner.classList.add("hidden");
+    activeLevel = EditorNS.cloneLevel(lv);
+    resetLevelRun(keepGhosts, silent);
+  }
+
   function finishLoopAndSpawnGhost() {
-    const lv = LEVELS[levelIdx];
+    const lv = activeLevel;
     if (currentRecording.length > 2) {
       let replaced = false;
       ghosts.push(currentRecording);
@@ -224,11 +341,11 @@
     } else {
       showToast("本轮时间过短，未生成残影", "#ffbe4f");
     }
-    loadLevel(levelIdx, true);
+    resetLevelRun(true);
   }
 
   function undoLastGhost() {
-    if (paused) return;
+    if (paused || editor.isActive()) return;
     if (ghosts.length === 0) {
       showToast("当前没有可撤销的残影", "#8ea4c8");
       return;
@@ -236,15 +353,16 @@
     ghosts.pop();
     Audio.playUndo();
     showToast(`已撤销上一个残影（剩余 ${ghosts.length} 个）`, "#ffbe4f");
-    loadLevel(levelIdx, true);
+    resetLevelRun(true);
   }
 
   function clearAllGhosts() {
+    if (editor.isActive()) return;
     if (ghosts.length > 0) {
       Audio.playClear();
       showToast("已清空本关全部残影", "#ffbe4f");
     }
-    loadLevel(levelIdx, false);
+    resetLevelRun(false);
   }
 
   function removeGhostAt(index) {
@@ -252,11 +370,11 @@
     ghosts.splice(index, 1);
     Audio.playUndo();
     showToast(`已移除残影 #${index + 1}`, "#ffbe4f");
-    loadLevel(levelIdx, true);
+    resetLevelRun(true);
   }
 
   function rebuildTimelineTracks() {
-    const lv = LEVELS[levelIdx];
+    const lv = activeLevel;
     timelineTracks.innerHTML = "";
     const colors = ["#38e8ff", "#60a5fa", "#2dd4bf", "#a78bfa"];
     if (ghosts.length === 0) {
@@ -270,7 +388,10 @@
         const pct = Math.max(4, (dur / LOOP_DURATION) * 100);
         const row = document.createElement("div");
         row.className = "timeline-row";
-        row.title = `残影 #${idx + 1}：录制 ${dur.toFixed(1)}s（随后原地保持）· 点击右侧 × 可单独删除`;
+        row.title = `残影 #${idx + 1}：录制 ${dur.toFixed(1)}s · 悬停高亮轨迹 · 点击 × 删除`;
+
+        row.addEventListener("mouseenter", () => { hoveredGhostIdx = idx; });
+        row.addEventListener("mouseleave", () => { if (hoveredGhostIdx === idx) hoveredGhostIdx = -1; });
 
         const badge = document.createElement("span");
         badge.className = "timeline-badge";
@@ -310,8 +431,8 @@
   }
 
   function updateHUD() {
-    const lv = LEVELS[levelIdx];
-    hudLevel.textContent = `${levelIdx + 1} / ${LEVELS.length}`;
+    const lv = activeLevel;
+    hudLevel.textContent = isCustomPlaying ? (isTestingEditor ? "试玩" : "自制") : `${levelIdx + 1} / ${OFFICIAL_LEVELS.length}`;
     hudLevelName.textContent = lv.name;
     const remain = Math.max(0, LOOP_DURATION - timeElapsed);
     hudTimer.textContent = remain.toFixed(1) + "s";
@@ -321,51 +442,109 @@
     hudTimer.classList.toggle("urgent", remain <= 2.5);
     hudGhosts.textContent = `${ghosts.length} / ${lv.maxGhosts}`;
     hudStars.textContent = renderStarString(save.stars[lv.id] || 0);
-    hudHint.textContent = lv.hint;
+    hudHint.textContent = hintRevealed ? lv.hint : (lv.objective || lv.hint);
+    btnToggleHint.textContent = hintRevealed ? "隐藏提示 (H)" : "💡 思路提示 (H)";
 
     const playPct = Math.min(100, (timeElapsed / LOOP_DURATION) * 100);
     timelinePlayhead.style.left = playPct.toFixed(2) + "%";
 
     btnUndoGhost.disabled = ghosts.length === 0;
-    btnPrevLevel.disabled = levelIdx === 0;
-    btnNextLevel.disabled = levelIdx === LEVELS.length - 1;
+    btnPrevLevel.disabled = isCustomPlaying || levelIdx === 0;
+    btnNextLevel.disabled = isCustomPlaying || levelIdx === OFFICIAL_LEVELS.length - 1;
+  }
+
+  function renderLevelModal() {
+    levelGrid.innerHTML = "";
+    tabOfficial.classList.toggle("active", modalTab === "official");
+    tabCustom.classList.toggle("active", modalTab === "custom");
+
+    let clearedCount = 0;
+    let totalStars = 0;
+    OFFICIAL_LEVELS.forEach((lv) => {
+      if (save.cleared[lv.id]) clearedCount++;
+      totalStars += save.stars[lv.id] || 0;
+    });
+    progressSummary.textContent = `官方通关 ${clearedCount} / ${OFFICIAL_LEVELS.length} · 累计星数 ${totalStars} / ${OFFICIAL_LEVELS.length * 3} ★ · 自制 ${customLevels.length} 关`;
+
+    if (modalTab === "official") {
+      OFFICIAL_LEVELS.forEach((lv, i) => {
+        const isCleared = !!save.cleared[lv.id];
+        const st = save.stars[lv.id] || 0;
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "level-card" + (!isCustomPlaying && i === levelIdx ? " active" : "") + (isCleared ? " cleared" : "");
+        const bestG = typeof save.minGhosts[lv.id] === "number" ? `最佳 ${save.minGhosts[lv.id]} 影` : `目标 ≤ ${lv.parGhosts} 影`;
+        const bestT = typeof save.bestTime[lv.id] === "number" ? ` · ${save.bestTime[lv.id].toFixed(1)}s` : "";
+
+        card.innerHTML = `
+          <div class="lc-top">
+            <span class="lc-num">LV.${String(i + 1).padStart(2, "0")}</span>
+            <span class="lc-stars">${renderStarString(st)}</span>
+          </div>
+          <div class="lc-title">${lv.name.replace(/^第 \d+ 关 · /, "")}</div>
+          <div class="lc-tags">${lv.tags.map((t) => `<span>${t}</span>`).join("")}</div>
+          <div class="lc-meta">${bestG}${bestT}</div>
+        `;
+        card.addEventListener("click", () => {
+          levelModal.classList.add("hidden");
+          if (editor.isActive()) closeEditor();
+          loadOfficialLevel(i, false);
+        });
+        levelGrid.appendChild(card);
+      });
+    } else {
+      if (customLevels.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "custom-empty";
+        empty.innerHTML = `<p>还没有保存的自制关卡</p><button type="button" class="btn primary" id="btnGoEditor">打开关卡工坊创作</button>`;
+        levelGrid.appendChild(empty);
+        empty.querySelector("#btnGoEditor").addEventListener("click", () => {
+          levelModal.classList.add("hidden");
+          openEditor(EditorNS.createBlankLevel("我的时空谜题"));
+        });
+        return;
+      }
+      customLevels.forEach((lv, i) => {
+        const card = document.createElement("div");
+        card.className = "level-card custom-card" + (isCustomPlaying && activeLevel.id === lv.id ? " active" : "");
+        card.innerHTML = `
+          <div class="lc-top">
+            <span class="lc-num">CUSTOM #${i + 1}</span>
+            <span class="lc-stars">${renderStarString(save.stars[lv.id] || 0)}</span>
+          </div>
+          <div class="lc-title">${lv.name}</div>
+          <div class="lc-meta">残影上限 ${lv.maxGhosts} · 压力板 ${lv.plates.length} · 激光 ${lv.lasers.length}</div>
+          <div class="custom-card-actions">
+            <button type="button" class="btn primary btn-sm" data-act="play">游玩</button>
+            <button type="button" class="btn btn-sm" data-act="edit">编辑</button>
+            <button type="button" class="btn btn-sm" data-act="del">删除</button>
+          </div>
+        `;
+        card.querySelector('[data-act="play"]').addEventListener("click", () => {
+          levelModal.classList.add("hidden");
+          if (editor.isActive()) editor.close();
+          editorPanel.classList.add("hidden");
+          hudWrap.classList.remove("hidden");
+          timelinePanel.classList.remove("hidden");
+          btnEditor.classList.remove("active-toggle");
+          loadCustomLevel(lv, false);
+        });
+        card.querySelector('[data-act="edit"]').addEventListener("click", () => {
+          levelModal.classList.add("hidden");
+          openEditor(lv);
+        });
+        card.querySelector('[data-act="del"]').addEventListener("click", () => {
+          customLevels.splice(i, 1);
+          EditorNS.saveCustomLevels(customLevels);
+          renderLevelModal();
+        });
+        levelGrid.appendChild(card);
+      });
+    }
   }
 
   function openLevelModal() {
-    levelGrid.innerHTML = "";
-    let clearedCount = 0;
-    let totalStars = 0;
-
-    LEVELS.forEach((lv, i) => {
-      const isCleared = !!save.cleared[lv.id];
-      const st = save.stars[lv.id] || 0;
-      if (isCleared) clearedCount++;
-      totalStars += st;
-
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "level-card" + (i === levelIdx ? " active" : "") + (isCleared ? " cleared" : "");
-
-      const bestG = typeof save.minGhosts[lv.id] === "number" ? `最佳 ${save.minGhosts[lv.id]} 影` : `目标 ≤ ${lv.parGhosts} 影`;
-      const bestT = typeof save.bestTime[lv.id] === "number" ? ` · ${save.bestTime[lv.id].toFixed(1)}s` : "";
-
-      card.innerHTML = `
-        <div class="lc-top">
-          <span class="lc-num">LV.${String(i + 1).padStart(2, "0")}</span>
-          <span class="lc-stars">${renderStarString(st)}</span>
-        </div>
-        <div class="lc-title">${lv.name.replace(/^第 \d+ 关 · /, "")}</div>
-        <div class="lc-tags">${lv.tags.map((t) => `<span>${t}</span>`).join("")}</div>
-        <div class="lc-meta">${bestG}${bestT}</div>
-      `;
-      card.addEventListener("click", () => {
-        levelModal.classList.add("hidden");
-        loadLevel(i, false);
-      });
-      levelGrid.appendChild(card);
-    });
-
-    progressSummary.textContent = `已通关 ${clearedCount} / ${LEVELS.length} · 累计星数 ${totalStars} / ${LEVELS.length * 3} ★`;
+    renderLevelModal();
     levelModal.classList.remove("hidden");
   }
 
@@ -483,7 +662,6 @@
   function update(dt) {
     Renderer.updateAmbient(dt, W, H);
 
-    // Always animate cosmetic effects
     if (shake > 0) shake = Math.max(0, shake - dt * 3.2);
     if (rewindWave) {
       rewindWave.r += dt * 420;
@@ -502,7 +680,45 @@
       if (pt.life <= 0) particles.splice(i, 1);
     }
 
-    const lv = LEVELS[levelIdx];
+    // Editor Mode Rendering State
+    if (editor.isActive()) {
+      const draft = editor.getDraft();
+      const previewLasers = (draft.lasers || []).map((l) => ({
+        laser: l,
+        disabled: false,
+        active: true,
+        warning: false,
+        endX: l.x2,
+        endY: l.y2,
+        blocked: false,
+        blockerIdx: -1
+      }));
+      latestRenderState = {
+        level: draft,
+        timeElapsed: 0,
+        player: draft.spawn,
+        facing,
+        playerTrail: [],
+        ghosts: [],
+        ghostPositions: [],
+        plateStates: {},
+        plateHoldTimers: {},
+        collectedCores: {},
+        laserStates: previewLasers,
+        blockingGhosts: new Set(),
+        particles,
+        shake: 0,
+        rewindWave: null,
+        toast,
+        joystick,
+        manualPause: false,
+        hoveredGhostIdx: -1,
+        editorOverlay: editor.getOverlay()
+      };
+      return;
+    }
+
+    const lv = activeLevel;
     const ghostPositions = ghosts.map((g) => getGhostPos(g, timeElapsed));
 
     if (paused || manualPause) {
@@ -517,6 +733,7 @@
         ghosts,
         ghostPositions,
         plateStates,
+        plateHoldTimers,
         collectedCores,
         laserStates,
         blockingGhosts,
@@ -525,7 +742,8 @@
         rewindWave,
         toast,
         joystick,
-        manualPause
+        manualPause,
+        hoveredGhostIdx
       };
       return;
     }
@@ -533,14 +751,12 @@
     timeElapsed += dt;
     if (portalCooldown > 0) portalCooldown = Math.max(0, portalCooldown - dt);
 
-    // Final countdown tick audio
     const remainSec = Math.ceil(LOOP_DURATION - timeElapsed);
     if (remainSec <= 2 && remainSec >= 1 && remainSec !== lastCountdownSec) {
       lastCountdownSec = remainSec;
       Audio.playTick(remainSec === 1);
     }
 
-    // Input vector (keyboard + analog joystick)
     let mx = 0;
     let my = 0;
     if (keys["KeyW"] || keys["ArrowUp"]) my -= 1;
@@ -562,17 +778,33 @@
       facing = { x: mx / mag, y: my / mag };
     }
 
-    player.x += mx * PLAYER_SPEED * dt;
-    player.y += my * PLAYER_SPEED * dt;
+    // Speed Boost Pads
+    let boostVx = 0;
+    let boostVy = 0;
+    let inBoostNow = false;
+    for (const b of lv.boosts || []) {
+      if (player.x >= b.x && player.x <= b.x + b.w && player.y >= b.y && player.y <= b.y + b.h) {
+        boostVx += b.vx || 0;
+        boostVy += b.vy || 0;
+        inBoostNow = true;
+      }
+    }
+    if (inBoostNow && !inBoostPrev) Audio.playBoost();
+    inBoostPrev = inBoostNow;
+    if (inBoostNow && Math.random() < 0.45) {
+      spawnParticles(player.x, player.y, "#38e8ff", 1, 0.55);
+    }
 
-    // Player trail
+    player.x += (mx * PLAYER_SPEED + boostVx) * dt;
+    player.y += (my * PLAYER_SPEED + boostVy) * dt;
+
     const lastTr = playerTrail[playerTrail.length - 1];
     if (!lastTr || Math.hypot(player.x - lastTr.x, player.y - lastTr.y) > 5) {
       playerTrail.push({ x: player.x, y: player.y });
       if (playerTrail.length > 10) playerTrail.shift();
     }
 
-    // Portals (Player warp)
+    // Portals
     let justWarped = false;
     if (portalCooldown <= 0 && lv.portals && lv.portals.length) {
       for (const pt of lv.portals) {
@@ -601,25 +833,33 @@
       }
     }
 
-    // Plates
+    // Pressure Plates (with Delayed-Hold Timer support!)
     plateStates = {};
     for (const p of lv.plates) {
-      let pressed = Math.hypot(player.x - p.x, player.y - p.y) < p.r + PLAYER_R - 4;
-      if (!pressed) {
+      let physicallyPressed = Math.hypot(player.x - p.x, player.y - p.y) < p.r + PLAYER_R - 4;
+      if (!physicallyPressed) {
         for (const gp of ghostPositions) {
           if (gp && Math.hypot(gp.x - p.x, gp.y - p.y) < p.r + PLAYER_R - 4) {
-            pressed = true;
+            physicallyPressed = true;
             break;
           }
         }
       }
-      plateStates[p.id] = pressed;
-      if (pressed && !prevPlateStates[p.id]) Audio.playPlateOn();
-      else if (!pressed && prevPlateStates[p.id]) Audio.playPlateOff();
+      if (p.holdTime && p.holdTime > 0) {
+        if (physicallyPressed) {
+          plateHoldTimers[p.id] = p.holdTime;
+        } else if (plateHoldTimers[p.id] > 0) {
+          plateHoldTimers[p.id] = Math.max(0, plateHoldTimers[p.id] - dt);
+        }
+      }
+      const active = physicallyPressed || (plateHoldTimers[p.id] > 0);
+      plateStates[p.id] = active;
+      if (active && !prevPlateStates[p.id]) Audio.playPlateOn();
+      else if (!active && prevPlateStates[p.id]) Audio.playPlateOff();
     }
     prevPlateStates = Object.assign({}, plateStates);
 
-    // Energy Cores (Player or any Ghost can collect!)
+    // Energy Cores
     for (const c of lv.cores || []) {
       if (collectedCores[c.id]) continue;
       let hit = Math.hypot(player.x - c.x, player.y - c.y) < PLAYER_R + 14;
@@ -644,7 +884,7 @@
       }
     }
 
-    // Walls & Doors collision
+    // Walls & Doors
     for (const w of lv.walls) resolveRect(player, w);
     for (const d of lv.doors) {
       const open = d.need.every((id) => plateStates[id]);
@@ -669,12 +909,11 @@
         shake = 1.0;
         spawnParticles(player.x, player.y, "#ff4d6d", 18, 1.2);
         showToast("激光命中 · 本轮重置", "#ff4d6d");
-        loadLevel(levelIdx, true, true);
+        resetLevelRun(true, true);
         return;
       }
     }
 
-    // Record player trajectory
     const lastRec = currentRecording[currentRecording.length - 1];
     if (justWarped || !lastRec || timeElapsed - lastRec.t >= 0.024) {
       currentRecording.push({ t: timeElapsed, x: player.x, y: player.y, warp: justWarped });
@@ -688,24 +927,34 @@
       const tUsed = timeElapsed;
       const earnedStars = calcStars(lv, gUsed);
 
-      save.cleared[lv.id] = true;
-      if (typeof save.minGhosts[lv.id] !== "number" || gUsed < save.minGhosts[lv.id]) {
-        save.minGhosts[lv.id] = gUsed;
+      if (!isTestingEditor) {
+        save.cleared[lv.id] = true;
+        if (typeof save.minGhosts[lv.id] !== "number" || gUsed < save.minGhosts[lv.id]) {
+          save.minGhosts[lv.id] = gUsed;
+        }
+        if (typeof save.bestTime[lv.id] !== "number" || tUsed < save.bestTime[lv.id]) {
+          save.bestTime[lv.id] = tUsed;
+        }
+        if (!save.stars[lv.id] || earnedStars > save.stars[lv.id]) {
+          save.stars[lv.id] = earnedStars;
+        }
+        persistSave();
       }
-      if (typeof save.bestTime[lv.id] !== "number" || tUsed < save.bestTime[lv.id]) {
-        save.bestTime[lv.id] = tUsed;
-      }
-      if (!save.stars[lv.id] || earnedStars > save.stars[lv.id]) {
-        save.stars[lv.id] = earnedStars;
-      }
-      persistSave();
 
       Audio.playWin();
-      spawnParticles(lv.goal.x, lv.goal.y, "#4ade80", 34, 1.35);
-      spawnParticles(lv.goal.x, lv.goal.y, "#38e8ff", 20, 1.1);
+      spawnParticles(lv.goal.x, lv.goal.y, "#4ade80", 36, 1.4);
+      spawnParticles(lv.goal.x, lv.goal.y, "#38e8ff", 22, 1.15);
 
       modalStars.textContent = renderStarString(earnedStars);
-      if (levelIdx < LEVELS.length - 1) {
+      if (isTestingEditor) {
+        modalTitle.textContent = "试玩通关验证成功！";
+        modalDesc.textContent = "你的自制关卡可正常通关，可以保存或生成分享码啦！";
+        btnModalNext.style.display = "none";
+      } else if (isCustomPlaying) {
+        modalTitle.textContent = `通过自制关卡「${lv.name}」！`;
+        modalDesc.textContent = `你仅用了 ${gUsed} 个时间残影完成挑战。`;
+        btnModalNext.style.display = "none";
+      } else if (levelIdx < OFFICIAL_LEVELS.length - 1) {
         modalTitle.textContent = `通过 ${lv.name}！`;
         modalDesc.textContent =
           earnedStars === 3
@@ -713,14 +962,16 @@
             : `再少用 ${gUsed - lv.parGhosts} 个残影即可拿到三星（目标 ≤ ${lv.parGhosts} 影）。`;
         btnModalNext.style.display = "inline-flex";
       } else {
-        modalTitle.textContent = `全部 ${LEVELS.length} 关完美通关！`;
-        modalDesc.textContent = "你已经彻底驾驭了时间残影、传送门与激光矩阵的终极协作艺术！";
+        modalTitle.textContent = `全部 ${OFFICIAL_LEVELS.length} 关完美通关！`;
+        modalDesc.textContent = "你已彻底征服时间残影的全部机关与终极回廊，去关卡工坊创作你的专属谜题吧！";
         btnModalNext.style.display = "none";
       }
+      const bestGText = typeof save.minGhosts[lv.id] === "number" ? `${save.minGhosts[lv.id]} 影` : `${gUsed} 影`;
+      const bestTText = typeof save.bestTime[lv.id] === "number" ? `${save.bestTime[lv.id].toFixed(2)}s` : `${tUsed.toFixed(2)}s`;
       modalStats.innerHTML = `
         <div><span>本轮残影</span><strong>${gUsed} 个</strong></div>
         <div><span>本轮用时</span><strong>${tUsed.toFixed(2)}s</strong></div>
-        <div><span>历史最佳</span><strong>${save.minGhosts[lv.id]} 影 / ${save.bestTime[lv.id].toFixed(2)}s</strong></div>
+        <div><span>历史最佳</span><strong>${bestGText} / ${bestTText}</strong></div>
       `;
       overlay.classList.remove("hidden");
     }
@@ -739,6 +990,7 @@
       ghosts,
       ghostPositions,
       plateStates,
+      plateHoldTimers,
       collectedCores,
       laserStates,
       blockingGhosts,
@@ -747,7 +999,8 @@
       rewindWave,
       toast,
       joystick,
-      manualPause
+      manualPause,
+      hoveredGhostIdx
     };
 
     updateHUD();
@@ -762,7 +1015,7 @@
     requestAnimationFrame(loop);
   }
 
-  // Smooth Analog Virtual Joystick for Touch
+  // Smooth Analog Virtual Joystick
   canvas.style.touchAction = "none";
   function toCanvasCoords(e) {
     const r = canvas.getBoundingClientRect();
@@ -773,6 +1026,7 @@
   }
 
   canvas.addEventListener("pointerdown", (e) => {
+    if (editor.isActive()) return;
     if (e.pointerType !== "touch" || paused || manualPause) return;
     const pt = toCanvasCoords(e);
     joystick.active = true;
@@ -823,15 +1077,23 @@
   });
 
   function togglePause() {
-    if (paused) return;
+    if (paused || editor.isActive()) return;
     manualPause = !manualPause;
     btnPause.textContent = manualPause ? "▶" : "⏸";
   }
 
   // Keyboard Controls
   window.addEventListener("keydown", (e) => {
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
     if (!levelModal.classList.contains("hidden")) {
       if (e.code === "Escape") levelModal.classList.add("hidden");
+      return;
+    }
+    if (editor.isActive()) {
+      if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); editor.undo(); }
+      if (e.code === "Escape") closeEditor();
       return;
     }
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
@@ -840,28 +1102,39 @@
     keys[e.code] = true;
     if (e.code === "Space" && !paused && !manualPause) finishLoopAndSpawnGhost();
     if (e.code === "KeyZ" && !paused) undoLastGhost();
-    if (e.code === "KeyR") loadLevel(levelIdx, true);
+    if (e.code === "KeyR") resetLevelRun(true);
     if (e.code === "KeyC") clearAllGhosts();
+    if (e.code === "KeyH") { hintRevealed = !hintRevealed; updateHUD(); }
+    if (e.code === "KeyE") openEditor(isCustomPlaying ? activeLevel : undefined);
+    if (e.code === "BracketLeft" && !isCustomPlaying && levelIdx > 0) loadOfficialLevel(levelIdx - 1, false);
+    if (e.code === "BracketRight" && !isCustomPlaying && levelIdx < OFFICIAL_LEVELS.length - 1) loadOfficialLevel(levelIdx + 1, false);
     if (e.code === "KeyP" || e.code === "Escape") togglePause();
-    if (e.code === "Enter" && paused && levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false);
+    if (e.code === "Enter" && paused && !isCustomPlaying && levelIdx < OFFICIAL_LEVELS.length - 1) {
+      loadOfficialLevel(levelIdx + 1, false);
+    }
   });
 
-  window.addEventListener("keyup", (e) => {
-    keys[e.code] = false;
-  });
+  window.addEventListener("keyup", (e) => { keys[e.code] = false; });
 
-  // Button Bindings
+  // Topbar & HUD Bindings
   btnLevels.addEventListener("click", openLevelModal);
   btnCloseLevels.addEventListener("click", () => levelModal.classList.add("hidden"));
-  levelModal.addEventListener("click", (e) => {
-    if (e.target === levelModal) levelModal.classList.add("hidden");
+  levelModal.addEventListener("click", (e) => { if (e.target === levelModal) levelModal.classList.add("hidden"); });
+  tabOfficial.addEventListener("click", () => { modalTab = "official"; renderLevelModal(); });
+  tabCustom.addEventListener("click", () => { modalTab = "custom"; renderLevelModal(); });
+
+  btnPrevLevel.addEventListener("click", () => { if (!isCustomPlaying && levelIdx > 0) loadOfficialLevel(levelIdx - 1, false); });
+  btnNextLevel.addEventListener("click", () => { if (!isCustomPlaying && levelIdx < OFFICIAL_LEVELS.length - 1) loadOfficialLevel(levelIdx + 1, false); });
+  btnEditor.addEventListener("click", () => {
+    if (editor.isActive()) closeEditor();
+    else openEditor(isCustomPlaying ? activeLevel : undefined);
   });
-  btnPrevLevel.addEventListener("click", () => { if (levelIdx > 0) loadLevel(levelIdx - 1, false); });
-  btnNextLevel.addEventListener("click", () => { if (levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false); });
-  btnNextLoop.addEventListener("click", () => { if (!paused && !manualPause) finishLoopAndSpawnGhost(); });
+  btnReturnEditor.addEventListener("click", () => openEditor(editor.getDraft()));
+  btnToggleHint.addEventListener("click", () => { hintRevealed = !hintRevealed; updateHUD(); });
+  btnNextLoop.addEventListener("click", () => { if (!paused && !manualPause && !editor.isActive()) finishLoopAndSpawnGhost(); });
   btnUndoGhost.addEventListener("click", undoLastGhost);
   btnClearGhosts.addEventListener("click", clearAllGhosts);
-  btnReset.addEventListener("click", () => loadLevel(levelIdx, true));
+  btnReset.addEventListener("click", () => { if (!editor.isActive()) resetLevelRun(true); });
   btnPause.addEventListener("click", togglePause);
   btnMute.addEventListener("click", () => {
     const next = !Audio.isMuted();
@@ -871,10 +1144,66 @@
     persistSave();
   });
   btnModalNext.addEventListener("click", () => {
-    if (levelIdx < LEVELS.length - 1) loadLevel(levelIdx + 1, false);
+    if (!isCustomPlaying && levelIdx < OFFICIAL_LEVELS.length - 1) loadOfficialLevel(levelIdx + 1, false);
   });
-  btnModalReplay.addEventListener("click", () => loadLevel(levelIdx, false));
+  btnModalReplay.addEventListener("click", () => resetLevelRun(false));
 
-  loadLevel(0, false, true);
+  // Editor Toolbar Bindings
+  edToolBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = btn.getAttribute("data-ed-tool");
+      editor.setTool(t);
+      edToolBtns.forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+  edNameInput.addEventListener("input", () => editor.setMeta(edNameInput.value, null));
+  edMaxGhosts.addEventListener("change", () => editor.setMeta(null, edMaxGhosts.value));
+  edPlateId.addEventListener("change", () => editor.setPlateId(edPlateId.value));
+  edPlateHold.addEventListener("change", () => editor.setPlateHold(edPlateHold.value));
+  edLaserMode.addEventListener("change", () => editor.setLaserMode(edLaserMode.value));
+  btnEdTest.addEventListener("click", startTestFromEditor);
+  btnEdUndo.addEventListener("click", () => editor.undo());
+  btnEdClear.addEventListener("click", () => editor.clear());
+  btnEdClose.addEventListener("click", closeEditor);
+
+  btnEdSave.addEventListener("click", () => {
+    editor.setMeta(edNameInput.value, edMaxGhosts.value);
+    const saved = EditorNS.cloneLevel(editor.getDraft());
+    const idx = customLevels.findIndex((c) => c.id === saved.id);
+    if (idx >= 0) customLevels[idx] = saved;
+    else customLevels.push(saved);
+    EditorNS.saveCustomLevels(customLevels);
+    Audio.playWin();
+    showToast(`已保存「${saved.name}」至自制关卡库`, "#4ade80");
+  });
+
+  btnEdExport.addEventListener("click", () => {
+    editor.setMeta(edNameInput.value, edMaxGhosts.value);
+    const code = EditorNS.encodeShareCode(editor.getDraft());
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(
+        () => showToast("关卡分享码已复制到剪贴板！", "#4ade80"),
+        () => prompt("请复制下方关卡分享码：", code)
+      );
+    } else {
+      prompt("请复制下方关卡分享码：", code);
+    }
+  });
+
+  btnEdImport.addEventListener("click", () => {
+    const code = prompt("请粘贴 SC10 关卡分享码：");
+    if (!code) return;
+    try {
+      const lv = EditorNS.decodeShareCode(code);
+      editor.open(lv);
+      syncEditorInputs();
+      Audio.playDoorOpen();
+      showToast(`已导入关卡「${lv.name}」`, "#4ade80");
+    } catch (err) {
+      showToast("分享码格式无效，请检查后重试", "#ff4d6d");
+    }
+  });
+
+  loadOfficialLevel(0, false, true);
   requestAnimationFrame(loop);
 })(window);

@@ -5,7 +5,6 @@
 
   const GHOST_COLORS = ["#38e8ff", "#60a5fa", "#2dd4bf", "#a78bfa"];
 
-  // Ambient dust motes generated once
   const ambientMotes = [];
   for (let i = 0; i < 28; i++) {
     ambientMotes.push({
@@ -29,6 +28,46 @@
     ctx.closePath();
   }
 
+  function drawBoostPad(ctx, b, now) {
+    ctx.save();
+    ctx.fillStyle = "rgba(56, 232, 255, 0.08)";
+    ctx.strokeStyle = "rgba(56, 232, 255, 0.34)";
+    ctx.lineWidth = 1.5;
+    drawRoundedRect(ctx, b.x, b.y, b.w, b.h, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    drawRoundedRect(ctx, b.x + 2, b.y + 2, b.w - 4, b.h - 4, 6);
+    ctx.clip();
+
+    const ang = Math.atan2(b.vy || 0, b.vx || 1);
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    const span = Math.hypot(b.w, b.h);
+
+    ctx.translate(cx, cy);
+    ctx.rotate(ang);
+
+    const step = 30;
+    const scroll = (now * 95) % step;
+    ctx.strokeStyle = "rgba(56, 232, 255, 0.55)";
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    for (let x = -span / 2 - step; x < span / 2 + step; x += step) {
+      const px = x + scroll;
+      const halfH = Math.min(20, Math.min(b.w, b.h) * 0.32);
+      ctx.beginPath();
+      ctx.moveTo(px - 8, -halfH);
+      ctx.lineTo(px + 6, 0);
+      ctx.lineTo(px - 8, halfH);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   NS.Renderer = {
     updateAmbient(dt, W, H) {
       for (const m of ambientMotes) {
@@ -44,10 +83,10 @@
       const { W, H, PLAYER_R, GHOST_SHIELD_R, LOOP_DURATION } = NS.WORLD;
       const lv = state.level;
       const now = performance.now() * 0.001;
+      const isEditing = !!state.editorOverlay;
 
       ctx.save();
 
-      // Screen shake
       if (state.shake > 0.01) {
         const mag = state.shake * 8;
         ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
@@ -60,25 +99,32 @@
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // Grid
-      ctx.strokeStyle = "rgba(56, 232, 255, 0.045)";
+      // Grid (finer 20px snap grid in editor mode)
+      const gridStep = isEditing ? 20 : 40;
+      ctx.strokeStyle = isEditing ? "rgba(56, 232, 255, 0.085)" : "rgba(56, 232, 255, 0.045)";
       ctx.lineWidth = 1;
-      for (let x = 24; x < W; x += 40) {
+      for (let x = 24; x < W; x += gridStep) {
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
       }
-      for (let y = 24; y < H; y += 40) {
+      for (let y = 24; y < H; y += gridStep) {
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
       }
 
-      // Ambient motes
-      for (const m of ambientMotes) {
-        ctx.fillStyle = `rgba(120, 220, 255, ${m.alpha})`;
-        ctx.beginPath();
-        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
-        ctx.fill();
+      if (!isEditing) {
+        for (const m of ambientMotes) {
+          ctx.fillStyle = `rgba(120, 220, 255, ${m.alpha})`;
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
-      // 1. Energy Wires (Plate -> Door, Plate -> Switchable Laser)
+      // 0. Speed Boost Pads
+      for (const b of lv.boosts || []) {
+        drawBoostPad(ctx, b, now);
+      }
+
+      // 1. Energy Wires
       const dashOffset = -(now * 36);
       for (const d of lv.doors) {
         const open = d.need.every((id) => state.plateStates[id]);
@@ -87,7 +133,7 @@
           if (!p) continue;
           const active = !!state.plateStates[pid];
           ctx.save();
-          ctx.strokeStyle = active ? (open ? d.color : p.color) : "rgba(142, 164, 200, 0.2)";
+          ctx.strokeStyle = active ? (open ? d.color : p.color) : "rgba(142, 164, 200, 0.22)";
           ctx.lineWidth = active ? 2.5 : 1.5;
           ctx.setLineDash([7, 7]);
           ctx.lineDashOffset = active ? dashOffset : 0;
@@ -106,7 +152,7 @@
           if (!p) continue;
           const active = !!state.plateStates[pid];
           ctx.save();
-          ctx.strokeStyle = active ? p.color : "rgba(255, 77, 109, 0.22)";
+          ctx.strokeStyle = active ? p.color : "rgba(255, 77, 109, 0.24)";
           ctx.lineWidth = active ? 2.5 : 1.5;
           ctx.setLineDash([5, 6]);
           ctx.lineDashOffset = active ? dashOffset : 0;
@@ -118,10 +164,9 @@
         }
       }
 
-      // Portal subtle link
       for (const pt of lv.portals || []) {
         ctx.save();
-        ctx.strokeStyle = "rgba(192, 132, 252, 0.16)";
+        ctx.strokeStyle = "rgba(192, 132, 252, 0.18)";
         ctx.lineWidth = 1.5;
         ctx.setLineDash([3, 8]);
         ctx.lineDashOffset = dashOffset * 0.6;
@@ -140,7 +185,6 @@
         ctx.strokeStyle = "#2b426d";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(w.x + 0.5, w.y + 0.5, w.w - 1, w.h - 1);
-        // Subtle top bevel highlight
         ctx.fillStyle = "rgba(130, 185, 255, 0.08)";
         ctx.fillRect(w.x + 1, w.y + 1, w.w - 2, Math.min(4, w.h - 2));
         ctx.restore();
@@ -152,7 +196,7 @@
         [pt.a, pt.b].forEach((end, idx) => {
           ctx.save();
           const pulse = 1 + Math.sin(now * 4 + idx * Math.PI) * 0.07;
-          const grad = ctx.createRadialGradient(end.x, end.y, 2, end.x, end.y, pt.r * 1.2);
+          const grad = ctx.createRadialGradient(end.x, end.y, 2, end.x, end.y, pt.r * 1.25);
           grad.addColorStop(0, "rgba(233, 213, 255, 0.55)");
           grad.addColorStop(0.55, "rgba(192, 132, 252, 0.25)");
           grad.addColorStop(1, "rgba(192, 132, 252, 0)");
@@ -181,17 +225,20 @@
         });
       }
 
-      // 4. Pressure Plates
+      // 4. Pressure Plates (with Delayed-Hold countdown arc!)
+      const holdTimers = state.plateHoldTimers || {};
       for (const p of lv.plates) {
         const active = !!state.plateStates[p.id];
+        const holdRemain = holdTimers[p.id] || 0;
+        const hasHold = !!(p.holdTime && p.holdTime > 0);
         ctx.save();
         if (active) {
           const ripple = (now * 1.6) % 1;
           ctx.strokeStyle = p.color;
-          ctx.globalAlpha = (1 - ripple) * 0.5;
+          ctx.globalAlpha = (1 - ripple) * 0.45;
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r + ripple * 14, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.r + ripple * 13, 0, Math.PI * 2);
           ctx.stroke();
           ctx.globalAlpha = 1;
         }
@@ -203,17 +250,30 @@
         ctx.strokeStyle = p.color;
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r - 6, 0, Math.PI * 2);
-        ctx.strokeStyle = active ? "rgba(8, 16, 28, 0.35)" : "rgba(255, 255, 255, 0.12)";
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        // Delayed hold timer arc
+        if (hasHold) {
+          const frac = holdRemain > 0 ? Math.min(1, holdRemain / p.holdTime) : 0;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (frac > 0 ? frac : 1));
+          ctx.strokeStyle = frac > 0 ? p.color : "rgba(142, 164, 200, 0.25)";
+          ctx.lineWidth = frac > 0 ? 3 : 1.2;
+          if (frac === 0) ctx.setLineDash([3, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
 
         ctx.fillStyle = active ? "#07111e" : p.color;
         ctx.font = "bold 13px -apple-system, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(p.id, p.x, p.y + 0.5);
+        ctx.fillText(p.id, p.x, hasHold ? p.y - 3 : p.y + 0.5);
+
+        if (hasHold) {
+          ctx.font = "600 9px -apple-system, sans-serif";
+          ctx.fillStyle = active ? "rgba(7,17,30,0.8)" : "rgba(226,232,240,0.7)";
+          const label = holdRemain > 0 ? holdRemain.toFixed(1) + "s" : p.holdTime.toFixed(0) + "s";
+          ctx.fillText(label, p.x, p.y + 9);
+        }
         ctx.restore();
       }
 
@@ -237,7 +297,6 @@
           ctx.fill();
           ctx.shadowBlur = 0;
 
-          // Subtle energy stripes
           ctx.save();
           ctx.beginPath();
           ctx.rect(d.x, d.y, d.w, d.h);
@@ -252,7 +311,6 @@
           }
           ctx.restore();
 
-          // Requirement pips when multi-plate
           if (d.need.length > 1) {
             const cx = d.x + d.w / 2;
             const cy = d.y + d.h / 2;
@@ -316,7 +374,7 @@
       }
 
       // 7. Goal
-      const goalUnlocked = cores.length === 0 || collectedCount === cores.length;
+      const goalUnlocked = isEditing || cores.length === 0 || collectedCount === cores.length;
       const pulse = 1 + Math.sin(now * 5.2) * 0.08;
       ctx.save();
       if (goalUnlocked) {
@@ -372,23 +430,32 @@
 
       // 8. Spawn Marker
       ctx.save();
-      ctx.strokeStyle = "rgba(255, 190, 79, 0.42)";
+      ctx.strokeStyle = "rgba(255, 190, 79, 0.5)";
       ctx.lineWidth = 1.5;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.arc(lv.spawn.x, lv.spawn.y, 19, 0, Math.PI * 2);
       ctx.stroke();
+      if (isEditing) {
+        ctx.fillStyle = "#ffbe4f";
+        ctx.font = "bold 11px -apple-system, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("起点", lv.spawn.x, lv.spawn.y);
+      }
       ctx.restore();
 
-      // 9. Ghosts & Trails
+      // 9. Ghosts & Trails (with Timeline Hover Highlight)
       const blockingSet = state.blockingGhosts || new Set();
+      const hoverIdx = typeof state.hoveredGhostIdx === "number" ? state.hoveredGhostIdx : -1;
       state.ghosts.forEach((track, idx) => {
         const gColor = GHOST_COLORS[idx % GHOST_COLORS.length];
+        const isHovered = hoverIdx === idx;
         if (track.length > 1) {
           ctx.save();
           ctx.strokeStyle = gColor;
-          ctx.globalAlpha = 0.16;
-          ctx.lineWidth = 2;
+          ctx.globalAlpha = isHovered ? 0.72 : (hoverIdx >= 0 ? 0.08 : 0.18);
+          ctx.lineWidth = isHovered ? 3.5 : 2;
           ctx.beginPath();
           let started = false;
           for (let i = 0; i < track.length; i += 2) {
@@ -411,13 +478,12 @@
           const holding = state.timeElapsed >= endT;
 
           ctx.save();
-          // Chrono-Barrier Shield Ring (shows laser-blocking aura!)
           ctx.beginPath();
           ctx.arc(gp.x, gp.y, GHOST_SHIELD_R, 0, Math.PI * 2);
           ctx.strokeStyle = isBlocking ? "#7df9ff" : gColor;
-          ctx.globalAlpha = isBlocking ? 0.78 : 0.2;
-          ctx.lineWidth = isBlocking ? 2.5 : 1.2;
-          if (!isBlocking) ctx.setLineDash([3, 5]);
+          ctx.globalAlpha = isBlocking ? 0.8 : (isHovered ? 0.65 : 0.2);
+          ctx.lineWidth = isBlocking || isHovered ? 2.5 : 1.2;
+          if (!isBlocking && !isHovered) ctx.setLineDash([3, 5]);
           ctx.stroke();
           ctx.setLineDash([]);
           if (isBlocking) {
@@ -426,12 +492,11 @@
           }
           ctx.globalAlpha = 1;
 
-          // Ghost body
           ctx.shadowColor = gColor;
-          ctx.shadowBlur = isBlocking ? 16 : 8;
+          ctx.shadowBlur = isBlocking || isHovered ? 18 : 8;
           ctx.beginPath();
           ctx.arc(gp.x, gp.y, PLAYER_R, 0, Math.PI * 2);
-          ctx.fillStyle = holding ? "rgba(56, 232, 255, 0.34)" : "rgba(56, 232, 255, 0.22)";
+          ctx.fillStyle = holding ? "rgba(56, 232, 255, 0.36)" : "rgba(56, 232, 255, 0.22)";
           ctx.fill();
           ctx.lineWidth = 2.5;
           ctx.strokeStyle = gColor;
@@ -465,9 +530,8 @@
           ctx.arc(l.x1, l.y1, 6, 0, Math.PI * 2);
           ctx.fill();
         } else if (!info.active) {
-          // Pulsing laser OFF / Telegraph warning
           const warn = info.warning;
-          ctx.strokeStyle = warn ? "rgba(255, 130, 100, 0.65)" : "rgba(255, 77, 109, 0.18)";
+          ctx.strokeStyle = warn ? "rgba(255, 130, 100, 0.68)" : "rgba(255, 77, 109, 0.2)";
           ctx.lineWidth = warn ? 2.5 : 1.5;
           ctx.setLineDash([6, 6]);
           ctx.beginPath();
@@ -480,7 +544,6 @@
           ctx.arc(l.x1, l.y1, 6.5, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          // Active lethal laser beam
           ctx.strokeStyle = "rgba(255, 77, 109, 0.28)";
           ctx.lineWidth = 12;
           ctx.lineCap = "round";
@@ -494,13 +557,11 @@
           ctx.lineWidth = 1.4;
           ctx.beginPath(); ctx.moveTo(l.x1, l.y1); ctx.lineTo(info.endX, info.endY); ctx.stroke();
 
-          // Emitter housing
           ctx.fillStyle = "#ff4d6d";
           ctx.beginPath(); ctx.arc(l.x1, l.y1, 7, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = "#fff1f2";
           ctx.beginPath(); ctx.arc(l.x1, l.y1, 2.5, 0, Math.PI * 2); ctx.fill();
 
-          // Impact flare when blocked by ghost
           if (info.blocked) {
             ctx.fillStyle = "#7df9ff";
             ctx.shadowColor = "#38e8ff";
@@ -513,62 +574,61 @@
         ctx.restore();
       }
 
-      // 11. Player motion trail
-      if (state.playerTrail && state.playerTrail.length > 1) {
-        for (let i = 0; i < state.playerTrail.length; i++) {
-          const tp = state.playerTrail[i];
-          const frac = (i + 1) / state.playerTrail.length;
-          ctx.fillStyle = `rgba(255, 190, 79, ${frac * 0.22})`;
-          ctx.beginPath();
-          ctx.arc(tp.x, tp.y, PLAYER_R * (0.4 + frac * 0.45), 0, Math.PI * 2);
-          ctx.fill();
+      // 11. Player & Trail (hidden in Editor mode)
+      if (!isEditing) {
+        if (state.playerTrail && state.playerTrail.length > 1) {
+          for (let i = 0; i < state.playerTrail.length; i++) {
+            const tp = state.playerTrail[i];
+            const frac = (i + 1) / state.playerTrail.length;
+            ctx.fillStyle = `rgba(255, 190, 79, ${frac * 0.22})`;
+            ctx.beginPath();
+            ctx.arc(tp.x, tp.y, PLAYER_R * (0.4 + frac * 0.45), 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
-      }
 
-      // 12. Player
-      const remainRatio = Math.max(0, 1 - state.timeElapsed / LOOP_DURATION);
-      const urgent = LOOP_DURATION - state.timeElapsed <= 2.5;
-      ctx.save();
-      // Countdown ring around player
-      ctx.beginPath();
-      ctx.arc(
-        state.player.x,
-        state.player.y,
-        PLAYER_R + 5,
-        -Math.PI / 2,
-        -Math.PI / 2 + Math.PI * 2 * remainRatio
-      );
-      ctx.strokeStyle = urgent ? "#ff4d6d" : "rgba(255, 224, 130, 0.72)";
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
-      ctx.shadowColor = "#ffbe4f";
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(state.player.x, state.player.y, PLAYER_R, 0, Math.PI * 2);
-      ctx.fillStyle = "#ffbe4f";
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = "#fff8e1";
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-
-      // Subtle directional eye/dot
-      if (state.facing && (state.facing.x !== 0 || state.facing.y !== 0)) {
-        ctx.fillStyle = "#2b1900";
+        const remainRatio = Math.max(0, 1 - state.timeElapsed / LOOP_DURATION);
+        const urgent = LOOP_DURATION - state.timeElapsed <= 2.5;
+        ctx.save();
         ctx.beginPath();
         ctx.arc(
-          state.player.x + state.facing.x * 6,
-          state.player.y + state.facing.y * 6,
-          2.6,
-          0,
-          Math.PI * 2
+          state.player.x,
+          state.player.y,
+          PLAYER_R + 5,
+          -Math.PI / 2,
+          -Math.PI / 2 + Math.PI * 2 * remainRatio
         );
-        ctx.fill();
-      }
-      ctx.restore();
+        ctx.strokeStyle = urgent ? "#ff4d6d" : "rgba(255, 224, 130, 0.72)";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
 
-      // 13. Rewind Shockwave
+        ctx.shadowColor = "#ffbe4f";
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.arc(state.player.x, state.player.y, PLAYER_R, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffbe4f";
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "#fff8e1";
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        if (state.facing && (state.facing.x !== 0 || state.facing.y !== 0)) {
+          ctx.fillStyle = "#2b1900";
+          ctx.beginPath();
+          ctx.arc(
+            state.player.x + state.facing.x * 6,
+            state.player.y + state.facing.y * 6,
+            2.6,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 12. Rewind Shockwave & Particles
       if (state.rewindWave && state.rewindWave.alpha > 0.01) {
         ctx.save();
         ctx.strokeStyle = state.rewindWave.color || "#38e8ff";
@@ -580,7 +640,6 @@
         ctx.restore();
       }
 
-      // 14. Particles
       for (const pt of state.particles) {
         ctx.save();
         ctx.globalAlpha = Math.max(0, Math.min(1, pt.life * 1.8));
@@ -591,8 +650,8 @@
         ctx.restore();
       }
 
-      // 15. Virtual Analog Joystick (Touch)
-      if (state.joystick && state.joystick.active) {
+      // 13. Virtual Joystick
+      if (!isEditing && state.joystick && state.joystick.active) {
         const j = state.joystick;
         ctx.save();
         ctx.strokeStyle = "rgba(56, 232, 255, 0.45)";
@@ -610,7 +669,48 @@
         ctx.restore();
       }
 
-      // 16. Floating Toast Banner inside Canvas
+      // 14. Editor Preview Overlay
+      if (isEditing && state.editorOverlay) {
+        const eo = state.editorOverlay;
+        ctx.save();
+        if (eo.dragRect) {
+          const r = eo.dragRect;
+          ctx.strokeStyle = eo.color || "#38e8ff";
+          ctx.fillStyle = "rgba(56, 232, 255, 0.16)";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+          ctx.strokeRect(r.x, r.y, r.w, r.h);
+        }
+        if (eo.dragLine) {
+          const ln = eo.dragLine;
+          ctx.strokeStyle = "#ff4d6d";
+          ctx.lineWidth = 3;
+          ctx.setLineDash([6, 5]);
+          ctx.beginPath();
+          ctx.moveTo(ln.x1, ln.y1);
+          ctx.lineTo(ln.x2, ln.y2);
+          ctx.stroke();
+        }
+        if (eo.pendingPortal) {
+          ctx.strokeStyle = "#c084fc";
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.arc(eo.pendingPortal.x, eo.pendingPortal.y, 21, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (eo.cursor) {
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(eo.cursor.x, eo.cursor.y, 6, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 15. Floating Toast Banner
       if (state.toast && state.toast.alpha > 0.02) {
         ctx.save();
         ctx.globalAlpha = Math.min(1, state.toast.alpha);
@@ -632,8 +732,7 @@
         ctx.restore();
       }
 
-      // 17. Manual Pause Banner
-      if (state.manualPause) {
+      if (state.manualPause && !isEditing) {
         ctx.save();
         ctx.fillStyle = "rgba(6, 10, 20, 0.55)";
         ctx.fillRect(0, 0, W, H);

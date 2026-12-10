@@ -76,6 +76,12 @@
       tone(300, 0.2, { type: "sine", endFreq: 960, gain: 0.07 });
       tone(620, 0.18, { type: "triangle", endFreq: 420, gain: 0.05, delay: 0.05 });
     },
+    playBoost() {
+      tone(420, 0.1, { type: "sine", endFreq: 720, gain: 0.04 });
+    },
+    playClick() {
+      tone(540, 0.05, { type: "triangle", gain: 0.04 });
+    },
     playLaserHit() {
       tone(190, 0.24, { type: "sawtooth", endFreq: 75, gain: 0.09 });
       tone(120, 0.2, { type: "square", endFreq: 55, gain: 0.05, delay: 0.03 });
